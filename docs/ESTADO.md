@@ -3,9 +3,9 @@
 - Commit do SR-Source: 2255352843855fbf41644bbd3f01aa1be92c2ee3 (branch `android-mvp`)
 - Máquina (CPU, GPU, RAM): a preencher
 - Celular (modelo, chip, Android): 23117RA68G (emerald_global), MT6789 (mt6789), Android 16 (`arm64-v8a`)
-- Tarefa atual: Etapa 4 - Renomeação para `ZeroGravity-Android` (`com.zerogravity.android`) e consolidação em `JITARM64` + `Vulkan`
+- Tarefa atual: `v0.3.0` concluída localmente (APK Release assinado, Configurações, Menu rápido + Save States, Backup/Importação `.zip`, Editor de layout dos botões e Remapeamento de controle físico)
 - Bloqueio atual: nenhum
-- Próximo passo: Renomear repositório no GitHub para `ZeroGravity-Android`, atualizar release e realizar teste prolongado de estabilidade
+- Próximo passo: Testes finais do usuário no aparelho e publicação da release `v0.3.0` assinada no GitHub
 
 ## Tarefas
 | ID | Status | Log | Observações |
@@ -33,6 +33,7 @@
 | 2026-12-27 | release | JIT64 | Pista 1 | 60 | 60 |
 | 2026-12-27 | Android E3 | JITARM64 DC + Vulkan (`23117RA68G` / `MT6789`) | Corrida (teste manual) | 60 | 59 |
 | 2026-12-27 | Android E4 | StaticRecomp ARM64 `-O2` + Vulkan (`23117RA68G` / `MT6789`, `mod_active=1`) | Corrida (log `[perf]` ADB) | 17,7 | 15,4 |
+| 2026-12-27 | Android Release | JITARM64 DC + Vulkan (`23117RA68G`, `app-release.apk` assinado) | Corrida + telemetria (PSS 993 MB, bat. 38,6 °C, 0 erros) | 56,8 | 51,3 |
 
 ## Decisões
 - 2026-12-27: Estrutura do projeto criada dentro de `d:\GitHub\OUTROS\PORT\` (`ZG=/d/GitHub/OUTROS/PORT`) em vez de `C:\dev\zg\`.

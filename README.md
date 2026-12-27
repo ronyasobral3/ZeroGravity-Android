@@ -12,8 +12,8 @@ Launcher / frontend experimental dedicado para **Android ARM64** (`arm64-v8a`, A
 
 Baixe o APK mais recente na página de Releases:
 
-- **Pre-release atual:** [`v0.2.0`](https://github.com/ronyasobral3/ZeroGravity-Android/releases/tag/v0.2.0) (`ZeroGravity-Android-v0.2.0-arm64-v8a.apk`)
-- **SHA-256:** `9F499B2AC2B877A8611973720D5B36F43F9AE2AC39162FE591FF1790A9635150`
+- **Pre-release atual:** [`v0.3.0`](https://github.com/ronyasobral3/ZeroGravity-Android/releases/tag/v0.3.0) (`ZeroGravity-Android-v0.3.0-arm64-v8a.apk`)
+- **SHA-256:** `B6CC7F18E29A35D4919D6F4A25FF8E5594EC58A681626592963E0F83AB038D9D`
 
 ## Status atual
 
@@ -21,10 +21,13 @@ Baixe o APK mais recente na página de Releases:
 - **Desempenho em corrida (`JITARM64` + `Vulkan`):** **60 FPS de média / 59 FPS de mínimo** estáveis (`100% de velocidade`, escala interna `1x`)
 - **Comparativo medido no mesmo aparelho (`StaticRecomp` ARM64 `-O2`):** **~17,7 FPS de média / 15,4 FPS de mínimo** (`26%–35% de velocidade`, inviável para jogar — e `26/19 FPS` no PC contra `60/60 FPS` no `JIT64`)
 - **Recursos funcionando:**
-  - Vídeo **Vulkan** com `AsynchronousSkipRendering` (2 threads) e `GFX_SHADER_CACHE`
+  - Vídeo **Vulkan** ou **OpenGL ES** selecionável, com `AsynchronousSkipRendering` (2 threads) e `GFX_SHADER_CACHE`
+  - **Tela de Configurações** no launcher: backend gráfico (`Vulkan` / `OpenGL ES`), resolução interna (`1x`, `2x`, `3x`), proporção da tela (`16:9`, `Auto`, `4:3`, `Esticar`), contador de FPS e opacidade dos botões na tela
+  - **Menu rápido in-game** (pelo ícone de engrenagem no canto superior direito ou botão Voltar do Android): pausar/continuar, **Save States (Slots 1 a 3)**, mostrar/ocultar controles, editar layout dos botões e voltar ao launcher ou às configurações
+  - **Backup e restauração de saves (`.zip`)** direto pela tela inicial (`EXPORTAR SAVE` / `IMPORTAR SAVE`)
+  - **Customização de controles:** editor visual de posição e tamanho dos botões na tela (arrastar e redimensionar) e **remapeamento de controles físicos** (Bluetooth/USB) com ocultação automática dos controles virtuais ao usar o gamepad
   - Áudio nativo **Cubeb** (`AUDIO_LATENCY=60`, `AUDIO_BUFFER_SIZE=160`)
-  - Controle físico (Bluetooth/USB) com mapeamento automático e ocultação automática dos botões virtuais ao pressionar qualquer botão (use o botão `PAD` para exibi-los novamente)
-  - Controles na tela (overlay) com **analógico virtual circular** (espelhado para o D-Pad nos menus), botões `A/B/X/Y`, `START`, `L (GC)`, `R (GD)` e botão `PAD` para ocultar/exibir
+  - Controles na tela com **analógico virtual circular** (espelhado para o D-Pad nos menus) e botões `A/B/X/Y`, `START`, `L (GC)`, `R (GD)`
   - Saves persistentes na pasta privada do app e pausa/retorno (`onPause` / `onResume`)
   - Tela inicial com seletor de arquivo e gravação do caminho selecionado (evita copiar novamente o mesmo arquivo)
   - Log de desempenho `[perf]` no `logcat` (FPS, VPS, velocidade em % e folga máxima a cada 2 s)
@@ -34,8 +37,9 @@ Baixe o APK mais recente na página de Releases:
 1. Baixe e instale o APK (`arm64-v8a`, Android 11+ com suporte a Vulkan). Talvez seja necessário permitir a instalação de fontes desconhecidas (ou **Instalar via USB** em aparelhos HyperOS/MIUI).
 2. Abra o app **ZeroGravity Android** e toque em **`SELECIONAR ISO / RVZ`** para apontar para sua própria cópia do disco (`.iso`, `.rvz`, `.wbfs`, `.gcm` ou `.dol`).
    - O aplicativo salva o caminho do arquivo selecionado para não precisar selecioná-lo ou copiá-lo novamente nas próximas execuções.
-3. Toque em **`RODAR JOGO`**.
-4. Para usar controle físico, conecte-o via Bluetooth/USB — ao pressionar qualquer botão do controle, os botões virtuais somem automaticamente (toque em **`PAD`** no canto superior esquerdo caso queira reexibi-los).
+3. Opcionalmente, toque em **`CONFIGURAÇÕES`** para ajustar resolução, backend gráfico, proporção, posição/tamanho dos botões na tela ou remapear seu controle físico.
+4. Toque em **`RODAR JOGO`**. Durante a partida, toque no **ícone de engrenagem** no canto superior direito (ou aperte **Voltar**) para abrir o **Menu rápido** (Save States, mostrar/ocultar controles, editar botões ou voltar às configurações).
+5. Para fazer backup ou restaurar seus saves, use **`EXPORTAR SAVE (.ZIP)`** e **`IMPORTAR SAVE (.ZIP)`** na tela inicial.
 
 ## Problemas conhecidos
 
@@ -60,9 +64,9 @@ Baixe o APK mais recente na página de Releases:
 # 1. Compilar libzgandroid.so (arm64-v8a) e copiar assets Sys/
 .\scripts\build_android_native.ps1
 
-# 2. Gerar APK de depuração
+# 2. Gerar APK Release assinado (ou assembleDebug para depuração)
 cd android
-gradle assembleDebug
+gradle assembleRelease
 ```
 
 *(Nota: se você for alterar apenas a interface/Kotlin no Android e já possuir `libzgandroid.so` em `android/app/src/main/jniLibs/arm64-v8a/`, não é necessário recompilar o C++.)*

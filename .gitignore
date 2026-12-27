@@ -21,8 +21,12 @@ logs/
 *.so
 *.apk
 
-# Android build artifacts & copied assets
+# Android build artifacts, signing keys & copied assets
 android/local.properties
+android/keystore.properties
+*.jks
+*.keystore
+*.p12
 android/.gradle/
 android/build/
 android/app/build/

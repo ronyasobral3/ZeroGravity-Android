@@ -2,6 +2,7 @@
 #include <android/native_window_jni.h>
 #include <jni.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -21,6 +22,7 @@
 #include "Core/Boot/BootManager.h"
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
+#include "Core/Config/SYSCONFSettings.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
 #include "Core/DolphinAnalytics.h"
@@ -32,6 +34,7 @@
 #include "Core/PowerPC/CPUCoreBase.h"
 #include "Core/PowerPC/JitInterface.h"
 #include "Core/PowerPC/PowerPC.h"
+#include "Core/State.h"
 #include "Core/System.h"
 #include "InputCommon/ControllerEmu/ControlGroup/ControlGroup.h"
 #include "InputCommon/ControllerEmu/ControllerEmu.h"
@@ -372,11 +375,106 @@ Java_com_zerogravity_android_MainActivity_nativeSetPaused(JNIEnv*, jobject, jboo
   Core::SetState(system, paused ? Core::State::Paused : Core::State::Running);
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_zerogravity_android_MainActivity_nativeSaveState(JNIEnv*, jobject, jint slot)
+{
+  if (!g_running.load() || slot < 1 || slot > 10)
+    return JNI_FALSE;
+  auto& system = Core::System::GetInstance();
+  if (!Core::IsRunning(system))
+    return JNI_FALSE;
+  LOGI("nativeSaveState: slot=%d", static_cast<int>(slot));
+  State::Save(system, static_cast<int>(slot));
+  return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_zerogravity_android_MainActivity_nativeLoadState(JNIEnv*, jobject, jint slot)
+{
+  if (!g_running.load() || slot < 1 || slot > 10)
+    return JNI_FALSE;
+  auto& system = Core::System::GetInstance();
+  if (!Core::IsRunning(system))
+    return JNI_FALSE;
+  if (State::GetUnixTimeOfSlot(static_cast<int>(slot)) == 0)
+  {
+    LOGW("nativeLoadState: slot=%d is empty", static_cast<int>(slot));
+    return JNI_FALSE;
+  }
+  LOGI("nativeLoadState: slot=%d", static_cast<int>(slot));
+  State::Load(system, static_cast<int>(slot));
+  return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_zerogravity_android_MainActivity_nativeHasSaveState(JNIEnv*, jobject, jint slot)
+{
+  if (!g_running.load() || slot < 1 || slot > 10)
+    return JNI_FALSE;
+  return State::GetUnixTimeOfSlot(static_cast<int>(slot)) != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_zerogravity_android_MainActivity_nativeApplySettings(JNIEnv* env, jobject,
+                                                              jstring j_gfx_backend,
+                                                              jint efb_scale,
+                                                              jint aspect_mode,
+                                                              jboolean show_fps)
+{
+  const std::string requested_gfx = JStringToStd(env, j_gfx_backend);
+  if (requested_gfx == "Vulkan" || requested_gfx == "OGL")
+    g_gfx_backend = requested_gfx;
+  else
+    g_gfx_backend = "Vulkan";
+
+  const int clamped_scale = std::clamp(static_cast<int>(efb_scale), 1, 3);
+
+  AspectMode aspect = AspectMode::ForceWide;
+  bool widescreen = true;
+  switch (aspect_mode)
+  {
+  case 0:
+    aspect = AspectMode::Auto;
+    widescreen = true;
+    break;
+  case 1:
+    aspect = AspectMode::ForceWide;
+    widescreen = true;
+    break;
+  case 2:
+    aspect = AspectMode::ForceStandard;
+    widescreen = false;
+    break;
+  case 3:
+    aspect = AspectMode::Stretch;
+    widescreen = true;
+    break;
+  default:
+    aspect = AspectMode::ForceWide;
+    widescreen = true;
+    break;
+  }
+
+  Config::SetBaseOrCurrent(Config::MAIN_GFX_BACKEND, g_gfx_backend);
+  Config::SetBaseOrCurrent(Config::GFX_PREFER_GLES, g_gfx_backend == "OGL");
+  Config::SetBaseOrCurrent(Config::GFX_EFB_SCALE, clamped_scale);
+  Config::SetBaseOrCurrent(Config::GFX_ASPECT_RATIO, aspect);
+  Config::SetBaseOrCurrent(Config::SYSCONF_WIDESCREEN, widescreen);
+  Config::SetBaseOrCurrent(Config::GFX_SHOW_FPS, static_cast<bool>(show_fps));
+
+  LOGI("nativeApplySettings: gfx=%s scale=%dx aspect=%d widescreen=%d show_fps=%d",
+       g_gfx_backend.c_str(), clamped_scale, static_cast<int>(aspect),
+       widescreen ? 1 : 0, show_fps ? 1 : 0);
+}
+
 JNIEXPORT void JNICALL
 Java_com_zerogravity_android_MainActivity_nativeStartGame(JNIEnv* env, jobject, jstring j_game_path)
 {
   if (g_running.exchange(true))
     return;
+
+  if (g_emu_host_thread.joinable())
+    g_emu_host_thread.join();
 
   const std::string game_path = JStringToStd(env, j_game_path);
   LOGI("nativeStartGame: %s", game_path.c_str());
@@ -447,7 +545,10 @@ Java_com_zerogravity_android_MainActivity_nativeStartGame(JNIEnv* env, jobject, 
     LOGI("Stopping core...");
     Core::Stop(system);
     while (Core::GetState(system) != Core::State::Uninitialized)
+    {
+      Core::HostDispatchJobs(system);
       std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
     Core::Shutdown(system);
     LOGI("Core stopped cleanly.");
     g_running.store(false);
@@ -459,6 +560,13 @@ Java_com_zerogravity_android_MainActivity_nativeStopGame(JNIEnv*, jobject)
 {
   LOGI("nativeStopGame");
   g_running.store(false);
+  g_buttons.store(0, std::memory_order_relaxed);
+  g_stick_x.store(0.0f, std::memory_order_relaxed);
+  g_stick_y.store(0.0f, std::memory_order_relaxed);
+  g_cstick_x.store(0.0f, std::memory_order_relaxed);
+  g_cstick_y.store(0.0f, std::memory_order_relaxed);
+  g_l_analog.store(0.0f, std::memory_order_relaxed);
+  g_r_analog.store(0.0f, std::memory_order_relaxed);
   g_surface_cv.notify_all();
   g_dispatch_event.Set();
   if (g_emu_host_thread.joinable())
