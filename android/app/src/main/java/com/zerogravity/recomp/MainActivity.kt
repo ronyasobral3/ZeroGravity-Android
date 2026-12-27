@@ -126,8 +126,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             alpha = 0.6f
             visibility = View.GONE
             setOnClickListener {
-                touchVisible = !touchVisible
-                touchOverlay.visibility = if (touchVisible) View.VISIBLE else View.GONE
+                setTouchOverlayVisible(!touchVisible)
             }
         }
         val toggleParams = FrameLayout.LayoutParams(
@@ -786,10 +785,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
     }
 
+    private fun setTouchOverlayVisible(visible: Boolean) {
+        touchVisible = visible
+        if (gameStarted) {
+            touchOverlay.visibility = if (visible) View.VISIBLE else View.GONE
+            togglePadBtn.alpha = if (visible) 0.6f else 0.35f
+        }
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (gameStarted && isGamepadEvent(event.device)) {
             val btn = mapKeyCodeToButton(event.keyCode)
             if (btn != null) {
+                if (event.action == KeyEvent.ACTION_DOWN && touchVisible) {
+                    setTouchOverlayVisible(false)
+                }
                 if (event.repeatCount == 0) {
                     nativeSetButton(btn, event.action == KeyEvent.ACTION_DOWN)
                 }

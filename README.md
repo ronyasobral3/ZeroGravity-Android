@@ -11,7 +11,7 @@ Port experimental para **Android ARM64** (`arm64-v8a`, API 30+, alinhado a 16 KB
 Baixe o APK mais recente na página de Releases:
 
 - **Pre-release atual:** [`v0.1.0`](https://github.com/ronyasobral3/ZeroGravity-Recomp/releases/tag/v0.1.0) (`ZeroGravity-Recomp-v0.1.0-arm64-v8a.apk`)
-- **SHA-256:** `B920EB6CCCB04C215BB523E4762D03ECA5497DB57ADD654947AE19AB582D8EF3`
+- **SHA-256:** `EB74EB6D3BE00A04009580BBE68CF49681586B6CC16F22C15C0E32FCFE577F81`
 
 ## Status atual
 
@@ -21,7 +21,7 @@ Baixe o APK mais recente na página de Releases:
 - **Recursos funcionando:**
   - Vídeo **Vulkan** com `AsynchronousSkipRendering` (2 threads) e `GFX_SHADER_CACHE`
   - Áudio nativo **Cubeb** (`AUDIO_LATENCY=60`, `AUDIO_BUFFER_SIZE=160`)
-  - Controle físico (Bluetooth/USB) com mapeamento automático
+  - Controle físico (Bluetooth/USB) com mapeamento automático e ocultação automática dos botões virtuais ao pressionar qualquer botão (use o botão `PAD` para exibi-los novamente)
   - Overlay de toque com **analógico virtual circular** (espelhado para o D-Pad nos menus), botões `A/B/X/Y`, `START`, `L (GC)`, `R (GD)` e botão `PAD` para ocultar/exibir
   - Saves persistentes na pasta privada do app e pausa/retorno (`onPause` / `onResume`)
   - Tela inicial com seletor de arquivo e gravação da rota (evita copiar novamente o mesmo arquivo)
