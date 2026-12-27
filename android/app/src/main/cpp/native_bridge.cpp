@@ -1,0 +1,459 @@
+#include <android/log.h>
+#include <android/native_window_jni.h>
+#include <jni.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#include "AudioCommon/AudioCommon.h"
+#include "Common/Event.h"
+#include "Common/FileUtil.h"
+#include "Common/WindowSystemInfo.h"
+#include "Core/Boot/Boot.h"
+#include "Core/Boot/BootManager.h"
+#include "Core/Config/GraphicsSettings.h"
+#include "Core/Config/MainSettings.h"
+#include "Core/Core.h"
+#include "Core/CoreTiming.h"
+#include "Core/DolphinAnalytics.h"
+#include "Core/HW/GCPad.h"
+#include "Core/HW/GCPadEmu.h"
+#include "Core/HW/SI/SI_Device.h"
+#include "Core/HW/Wiimote.h"
+#include "Core/Host.h"
+#include "Core/PowerPC/PowerPC.h"
+#include "Core/System.h"
+#include "InputCommon/ControllerEmu/ControlGroup/ControlGroup.h"
+#include "InputCommon/ControllerEmu/ControllerEmu.h"
+#include "InputCommon/ControllerInterface/ControllerInterface.h"
+#include "InputCommon/InputConfig.h"
+#include "UICommon/UICommon.h"
+#include "VideoCommon/Present.h"
+#include "VideoCommon/VideoConfig.h"
+
+namespace
+{
+constexpr const char* TAG = "ZGAndroid";
+
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+
+// Button bit indices matching MainActivity.kt
+enum ZGButton : uint32_t
+{
+  BTN_A = 0,
+  BTN_B = 1,
+  BTN_X = 2,
+  BTN_Y = 3,
+  BTN_Z = 4,
+  BTN_START = 5,
+  BTN_L = 6,
+  BTN_R = 7,
+  BTN_DUP = 8,
+  BTN_DDOWN = 9,
+  BTN_DLEFT = 10,
+  BTN_DRIGHT = 11,
+};
+
+std::atomic<uint32_t> g_buttons{0};
+std::atomic<float> g_stick_x{0.0f};
+std::atomic<float> g_stick_y{0.0f};
+std::atomic<float> g_cstick_x{0.0f};
+std::atomic<float> g_cstick_y{0.0f};
+std::atomic<float> g_l_analog{0.0f};
+std::atomic<float> g_r_analog{0.0f};
+
+std::mutex g_surface_mutex;
+std::condition_variable g_surface_cv;
+ANativeWindow* g_window = nullptr;
+int g_surface_width = 0;
+int g_surface_height = 0;
+
+Common::Event g_dispatch_event;
+std::atomic<bool> g_initialized{false};
+std::atomic<bool> g_running{false};
+std::thread g_emu_host_thread;
+std::string g_gfx_backend = "Vulkan";
+
+inline double BtnVal(ZGButton btn)
+{
+  return (g_buttons.load(std::memory_order_relaxed) & (1u << btn)) ? 1.0 : 0.0;
+}
+
+std::optional<ControlState> GCPadOverride(const std::string_view group,
+                                          const std::string_view control, ControlState)
+{
+  if (group == "Buttons")
+  {
+    if (control == "A") return BtnVal(BTN_A);
+    if (control == "B") return BtnVal(BTN_B);
+    if (control == "X") return BtnVal(BTN_X);
+    if (control == "Y") return BtnVal(BTN_Y);
+    if (control == "Z") return BtnVal(BTN_Z);
+    if (control == "Start" || control == "START") return BtnVal(BTN_START);
+  }
+  else if (group == "D-Pad")
+  {
+    if (control == "Up") return BtnVal(BTN_DUP);
+    if (control == "Down") return BtnVal(BTN_DDOWN);
+    if (control == "Left") return BtnVal(BTN_DLEFT);
+    if (control == "Right") return BtnVal(BTN_DRIGHT);
+  }
+  else if (group == "Triggers")
+  {
+    if (control == "L") return BtnVal(BTN_L);
+    if (control == "R") return BtnVal(BTN_R);
+    if (control == "L-Analog")
+      return std::max(BtnVal(BTN_L), static_cast<double>(g_l_analog.load(std::memory_order_relaxed)));
+    if (control == "R-Analog")
+      return std::max(BtnVal(BTN_R), static_cast<double>(g_r_analog.load(std::memory_order_relaxed)));
+  }
+  else if (group == "Main Stick")
+  {
+    if (control == "X")
+    {
+      double v = g_stick_x.load(std::memory_order_relaxed);
+      return v;
+    }
+    if (control == "Y")
+    {
+      double v = g_stick_y.load(std::memory_order_relaxed);
+      return v;
+    }
+  }
+  else if (group == "C-Stick")
+  {
+    if (control == "X") return static_cast<double>(g_cstick_x.load(std::memory_order_relaxed));
+    if (control == "Y") return static_cast<double>(g_cstick_y.load(std::memory_order_relaxed));
+  }
+  return std::nullopt;
+}
+
+std::optional<ControlState> WiimoteOverride(const std::string_view group,
+                                            const std::string_view control, ControlState)
+{
+  if (group == "Buttons")
+  {
+    if (control == "A") return BtnVal(BTN_A);
+    if (control == "B") return BtnVal(BTN_B);
+    if (control == "1") return BtnVal(BTN_X);
+    if (control == "2") return BtnVal(BTN_Y);
+    if (control == "+") return BtnVal(BTN_START);
+    if (control == "-") return BtnVal(BTN_Z);
+  }
+  else if (group == "D-Pad")
+  {
+    if (control == "Up") return BtnVal(BTN_DUP);
+    if (control == "Down") return BtnVal(BTN_DDOWN);
+    if (control == "Left") return BtnVal(BTN_DLEFT);
+    if (control == "Right") return BtnVal(BTN_DRIGHT);
+  }
+  return std::nullopt;
+}
+
+std::string JStringToStd(JNIEnv* env, jstring jstr)
+{
+  if (!jstr)
+    return {};
+  const char* chars = env->GetStringUTFChars(jstr, nullptr);
+  if (!chars)
+    return {};
+  std::string out(chars);
+  env->ReleaseStringUTFChars(jstr, chars);
+  return out;
+}
+}  // namespace
+
+// --- Host callbacks required by Dolphin core ---
+std::vector<std::string> Host_GetPreferredLocales() { return {}; }
+void Host_PPCSymbolsChanged() {}
+void Host_PPCBreakpointsChanged() {}
+bool Host_UIBlocksControllerState() { return false; }
+void Host_Message(const HostMessageID id)
+{
+  if (id == HostMessageID::WMUserJobDispatch)
+    g_dispatch_event.Set();
+  else if (id == HostMessageID::WMUserStop)
+    g_running.store(false);
+}
+void Host_UpdateTitle(const std::string& title) { LOGI("[title] %s", title.c_str()); }
+void Host_UpdateDisasmDialog() {}
+void Host_JitCacheInvalidation() {}
+void Host_JitProfileDataWiped() {}
+void Host_RequestRenderWindowSize(int, int) {}
+void Host_RefreshDSPDebuggerWindow() {}
+bool Host_RendererHasFocus() { return true; }
+bool Host_RendererIsFullscreen() { return true; }
+bool Host_RendererHasFullFocus() { return true; }
+void Host_YieldToUI() {}
+void Host_TitleChanged() {}
+void Host_UpdateDiscordClientID(const std::string&) {}
+bool Host_UpdateDiscordPresenceRaw(const std::string&, const std::string&, const std::string&,
+                                   const std::string&, const std::string&, const std::string&,
+                                   int64_t, int64_t, int, int)
+{
+  return false;
+}
+bool Host_TASInputHasFocus() { return false; }
+std::unique_ptr<GBAHostInterface> Host_CreateGBAHost(std::weak_ptr<HW::GBA::Core>)
+{
+  return nullptr;
+}
+void Host_UpdateProgressDialog(const char*, int, int) {}
+void Host_Error(const std::string&) {}
+
+extern "C" {
+
+// Override libandroidcommon's JNI_OnLoad so it does not require org.dolphinemu.* Java classes.
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM*, void*)
+{
+  LOGI("JNI_OnLoad (ZGAndroid E3)");
+  return JNI_VERSION_1_6;
+}
+
+JNIEXPORT void JNICALL
+Java_com_zgandroid_port_MainActivity_nativeInit(JNIEnv* env, jobject, jstring j_user_dir,
+                                                jstring j_sys_dir, jstring j_gfx_backend,
+                                                jboolean j_enable_audio)
+{
+  if (g_initialized.exchange(true))
+    return;
+
+  const std::string user_dir = JStringToStd(env, j_user_dir);
+  const std::string sys_dir = JStringToStd(env, j_sys_dir);
+  const std::string requested_gfx = JStringToStd(env, j_gfx_backend);
+  if (!requested_gfx.empty())
+    g_gfx_backend = requested_gfx;
+  const std::string audio_backend = j_enable_audio ? std::string(BACKEND_CUBEB) : std::string(BACKEND_NULLSOUND);
+
+  LOGI("nativeInit user_dir=%s sys_dir=%s gfx=%s audio=%s",
+       user_dir.c_str(), sys_dir.c_str(), g_gfx_backend.c_str(), audio_backend.c_str());
+
+  File::SetSysDirectory(sys_dir);
+  DolphinAnalytics::AndroidSetGetValFunc([](std::string) { return std::string(); });
+  UICommon::SetUserDirectory(user_dir);
+  UICommon::CreateDirectories();
+  UICommon::Init();
+
+  Config::SetBaseOrCurrent(Config::MAIN_CPU_CORE, PowerPC::CPUCore::JITARM64);
+  Config::SetBaseOrCurrent(Config::MAIN_GFX_BACKEND, g_gfx_backend);
+  Config::SetBaseOrCurrent(Config::MAIN_AUDIO_BACKEND, audio_backend);
+  Config::SetBaseOrCurrent(Config::MAIN_DSP_HLE, true);
+  Config::SetBaseOrCurrent(Config::MAIN_CPU_THREAD, true);
+  Config::SetBaseOrCurrent(Config::MAIN_FAST_DISC_SPEED, true);
+  Config::SetBaseOrCurrent(Config::MAIN_SYNC_GPU, false);
+  Config::SetBaseOrCurrent(Config::MAIN_SYNC_ON_SKIP_IDLE, true);
+  Config::SetBaseOrCurrent(Config::MAIN_AUDIO_VOLUME, 100);
+  Config::SetBaseOrCurrent(Config::MAIN_AUDIO_LATENCY, 60);
+  Config::SetBaseOrCurrent(Config::MAIN_AUDIO_BUFFER_SIZE, 160);
+  Config::SetBaseOrCurrent(Config::MAIN_AUDIO_FILL_GAPS, true);
+  Config::SetBaseOrCurrent(Config::GFX_SHOW_FPS, true);
+  Config::SetBaseOrCurrent(Config::GFX_EFB_SCALE, 1);
+  Config::SetBaseOrCurrent(Config::GFX_BACKEND_MULTITHREADING, false);
+  Config::SetBaseOrCurrent(Config::GFX_SHADER_CACHE, true);
+  Config::SetBaseOrCurrent(Config::GFX_SHADER_COMPILATION_MODE,
+                           ShaderCompilationMode::AsynchronousSkipRendering);
+  Config::SetBaseOrCurrent(Config::GFX_SHADER_COMPILER_THREADS, 2);
+  Config::SetBaseOrCurrent(Config::GFX_WAIT_FOR_SHADERS_BEFORE_STARTING, false);
+  Config::SetBaseOrCurrent(Config::GFX_HACK_EFB_ACCESS_ENABLE, false);
+  Config::SetBaseOrCurrent(Config::GFX_HACK_DEFER_EFB_COPIES, true);
+  Config::SetBaseOrCurrent(Config::GFX_HACK_SKIP_EFB_COPY_TO_RAM, true);
+  Config::SetBaseOrCurrent(Config::GFX_HACK_SKIP_XFB_COPY_TO_RAM, true);
+  Config::SetBaseOrCurrent(Config::GFX_HACK_IMMEDIATE_XFB, true);
+  Config::SetBaseOrCurrent(Config::GetInfoForSIDevice(0),
+                           SerialInterface::SIDevices::SIDEVICE_GC_CONTROLLER);
+
+  WindowSystemInfo init_wsi(WindowSystemType::Android, nullptr, nullptr, nullptr);
+  g_controller_interface.Initialize(init_wsi);
+  Pad::Initialize();
+  Wiimote::Initialize(Wiimote::InitializeMode::DO_NOT_WAIT_FOR_WIIMOTES);
+
+  if (auto* pad_cfg = Pad::GetConfig())
+  {
+    if (auto* ctrl = pad_cfg->GetController(0))
+    {
+      ctrl->SetInputOverrideFunction(GCPadOverride);
+      LOGI("GCPad Port 1 InputOverride installed");
+    }
+  }
+  if (auto* wm_cfg = Wiimote::GetConfig())
+  {
+    if (auto* wm = wm_cfg->GetController(0))
+    {
+      wm->SetInputOverrideFunction(WiimoteOverride);
+      LOGI("Wiimote 1 InputOverride installed");
+    }
+  }
+
+  LOGI("Save root (Wii): %s", File::GetUserPath(D_WIIROOT_IDX).c_str());
+  LOGI("nativeInit done (CPUCore=JITARM64, GFX=%s, Audio=%s)",
+       g_gfx_backend.c_str(), audio_backend.c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_zgandroid_port_MainActivity_nativeSetSurface(JNIEnv* env, jobject, jobject j_surface,
+                                                      jint width, jint height)
+{
+  std::lock_guard<std::mutex> lock(g_surface_mutex);
+  ANativeWindow* new_win = j_surface ? ANativeWindow_fromSurface(env, j_surface) : nullptr;
+  if (new_win == g_window && width == g_surface_width && height == g_surface_height)
+  {
+    if (new_win)
+      ANativeWindow_release(new_win);
+    LOGI("nativeSetSurface: unchanged %p (%dx%d), skipping", g_window, width, height);
+    return;
+  }
+
+  if (g_window)
+    ANativeWindow_release(g_window);
+  g_window = new_win;
+  g_surface_width = new_win ? width : 0;
+  g_surface_height = new_win ? height : 0;
+  LOGI("nativeSetSurface: %p (%dx%d)", g_window, g_surface_width, g_surface_height);
+
+  if (g_running.load() && g_presenter)
+  {
+    g_presenter->ChangeSurface(g_window);
+  }
+  g_surface_cv.notify_all();
+}
+
+JNIEXPORT void JNICALL
+Java_com_zgandroid_port_MainActivity_nativeSetButton(JNIEnv*, jobject, jint button_id,
+                                                     jboolean pressed)
+{
+  if (button_id < 0 || button_id >= 32)
+    return;
+  const uint32_t mask = 1u << static_cast<uint32_t>(button_id);
+  if (pressed)
+    g_buttons.fetch_or(mask, std::memory_order_relaxed);
+  else
+    g_buttons.fetch_and(~mask, std::memory_order_relaxed);
+}
+
+JNIEXPORT void JNICALL
+Java_com_zgandroid_port_MainActivity_nativeSetStick(JNIEnv*, jobject, jfloat main_x, jfloat main_y,
+                                                    jfloat c_x, jfloat c_y)
+{
+  g_stick_x.store(main_x, std::memory_order_relaxed);
+  g_stick_y.store(main_y, std::memory_order_relaxed);
+  g_cstick_x.store(c_x, std::memory_order_relaxed);
+  g_cstick_y.store(c_y, std::memory_order_relaxed);
+}
+
+JNIEXPORT void JNICALL
+Java_com_zgandroid_port_MainActivity_nativeSetTriggers(JNIEnv*, jobject, jfloat l, jfloat r)
+{
+  g_l_analog.store(l, std::memory_order_relaxed);
+  g_r_analog.store(r, std::memory_order_relaxed);
+}
+
+JNIEXPORT void JNICALL
+Java_com_zgandroid_port_MainActivity_nativeSetPaused(JNIEnv*, jobject, jboolean paused)
+{
+  if (!g_running.load())
+    return;
+  auto& system = Core::System::GetInstance();
+  if (!Core::IsRunning(system))
+    return;
+  LOGI("nativeSetPaused: %s", paused ? "true" : "false");
+  Core::SetState(system, paused ? Core::State::Paused : Core::State::Running);
+}
+
+JNIEXPORT void JNICALL
+Java_com_zgandroid_port_MainActivity_nativeStartGame(JNIEnv* env, jobject, jstring j_game_path)
+{
+  if (g_running.exchange(true))
+    return;
+
+  const std::string game_path = JStringToStd(env, j_game_path);
+  LOGI("nativeStartGame: %s", game_path.c_str());
+
+  g_emu_host_thread = std::thread([game_path]() {
+    ANativeWindow* surf = nullptr;
+    {
+      std::unique_lock<std::mutex> lock(g_surface_mutex);
+      g_surface_cv.wait(lock, []() { return g_window != nullptr || !g_running.load(); });
+      surf = g_window;
+    }
+    if (!surf || !g_running.load())
+    {
+      LOGW("No surface available, aborting start.");
+      g_running.store(false);
+      return;
+    }
+
+    auto boot = BootParameters::GenerateFromFile(game_path);
+    if (!boot)
+    {
+      LOGE("BootParameters::GenerateFromFile failed for %s", game_path.c_str());
+      g_running.store(false);
+      return;
+    }
+
+    WindowSystemInfo wsi(WindowSystemType::Android, nullptr, surf, surf);
+    wsi.render_surface_scale = 1.0f;
+
+    auto& system = Core::System::GetInstance();
+    LOGI("Calling BootManager::BootCore (JITARM64 + %s)...", g_gfx_backend.c_str());
+    if (!BootManager::BootCore(system, std::move(boot), wsi))
+    {
+      LOGE("BootManager::BootCore FAILED!");
+      g_running.store(false);
+      return;
+    }
+
+    LOGI("BootCore succeeded! Entering host dispatch loop.");
+    while (Core::GetState(system) == Core::State::Starting && g_running.load())
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+
+    auto last_log = std::chrono::steady_clock::now();
+    while (g_running.load() && Core::IsRunning(system))
+    {
+      g_dispatch_event.WaitFor(std::chrono::milliseconds(100));
+      Core::HostDispatchJobs(system);
+
+      const auto now = std::chrono::steady_clock::now();
+      if (std::chrono::duration_cast<std::chrono::seconds>(now - last_log).count() >= 5)
+      {
+        last_log = now;
+        const auto& ppc = system.GetPowerPC().GetPPCState();
+        const u64 ticks = system.GetCoreTiming().GetTicks();
+        LOGI("[hb] state=%d pc=0x%08X ticks=%llu btns=0x%X",
+             static_cast<int>(Core::GetState(system)), ppc.pc,
+             static_cast<unsigned long long>(ticks),
+             g_buttons.load(std::memory_order_relaxed));
+      }
+    }
+
+    LOGI("Stopping core...");
+    Core::Stop(system);
+    while (Core::GetState(system) != Core::State::Uninitialized)
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    Core::Shutdown(system);
+    LOGI("Core stopped cleanly.");
+    g_running.store(false);
+  });
+}
+
+JNIEXPORT void JNICALL
+Java_com_zgandroid_port_MainActivity_nativeStopGame(JNIEnv*, jobject)
+{
+  LOGI("nativeStopGame");
+  g_running.store(false);
+  g_surface_cv.notify_all();
+  g_dispatch_event.Set();
+  if (g_emu_host_thread.joinable())
+    g_emu_host_thread.join();
+}
+
+}  // extern "C"

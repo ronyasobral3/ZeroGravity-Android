@@ -1,0 +1,41 @@
+# Estado do projeto
+- Atualizado em: 2026-12-27
+- Commit do SR-Source: 2255352843855fbf41644bbd3f01aa1be92c2ee3 (branch `android-mvp`)
+- Máquina (CPU, GPU, RAM): a preencher
+- Celular (modelo, chip, Android): 23117RA68G (emerald_global), MT6789 (mt6789), Android 16 (`arm64-v8a`)
+- Tarefa atual: Etapa 4 - Desempenho e polimento (engasgos de áudio na Mali + estabilidade)
+- Bloqueio atual: nenhum
+- Próximo passo: Reteste de áudio após otimizações EFB/shader cache/buffer no `23117RA68G`; depois teste de 30 min e documentação/commit
+
+## Tarefas
+| ID | Status | Log | Observações |
+|---|---|---|---|
+| T0 | concluído | - | `cl`, `link` (MSVC 14.51.36231 / VS 18 Community), `cmake 3.22.1`, `ninja 1.10.2`, `python3 3.13.2`, `git 2.45.2` |
+| T1 | concluído | [T1.log](file:///d:/GitHub/OUTROS/PORT/logs/T1.log) | Clone recursivo concluído no commit `2255352`, branch `android-mvp` |
+| T2 | concluído | [T2.log](file:///d:/GitHub/OUTROS/PORT/logs/T2.log) | `dolrecomp.exe`, `moderngekko-run.exe` e `SR-Source.exe` (v0.4.1) compilados com sucesso (1744 alvos) |
+| T3 | concluído (extração) | - | Disco extraído em `<user_dir>/games/<GAME_ID>` (`sys/`, `files/`, `disc/`) |
+| T4 | concluído | [T4.log](file:///d:/GitHub/OUTROS/PORT/logs/T4.log) | `recompile.sh` gerou 189 chunks (`src/recompiled/<GAME_ID>/chunks/*.c`) e `recomp.stamp`; 0 `unknown`, sem `suspicious` |
+| T5 | concluído (Windows) | [T5.log](file:///d:/GitHub/OUTROS/PORT/logs/T5.log) | Módulo nativo compilado (`quick`) e staged em `build/chassis/` e `build/game-quick/stage/`. Nota: alvo `preflight` existe apenas em `if(UNIX)` no `src/platform/CMakeLists.txt` |
+| T6 | concluído | [T6.log](file:///d:/GitHub/OUTROS/PORT/logs/T6.log) | `cpu core: StaticRecomp`, módulo carregado (`entry=0x8000403C`), corrida completa finalizada |
+| T7 | concluído | [T7_build.log](file:///d:/GitHub/OUTROS/PORT/logs/T7_build.log) | `release` (`-O2`) em Pista 1 (personagem padrão): `StaticRecomp` 26/19 FPS vs `JIT64` 60/60 FPS |
+| T8 | concluído | [T8.log](file:///d:/GitHub/OUTROS/PORT/logs/T8.log) | `ok=189 falha=0` com NDK `27.0.12077973` (`--target=aarch64-linux-android30 -std=c11 -O1`, `-DDOLRECOMP_CPU_HEADER="core/cpu.h"`, includes de `<GAME_ID>` e `GXRuntime/include`) |
+| E1-A | concluído (build libs) | [etapa1_dolphin_android_build.log](file:///d:/GitHub/OUTROS/PORT/logs/etapa1_dolphin_android_build.log) | `libcore.a` (`JitArm64`), `libvideovulkan.a`, `libvideoogl.a`, `libaudiocommon.a`, `libinputcommon.a`, `libdiscio.a`, `libuicommon.a`, `libandroidcommon.a`, `libcommon.a` compilados para `arm64-v8a`. Nota: `AchievementAdapter.cpp` exige `USE_RETRO_ACHIEVEMENTS=ON` |
+| E1-PoC | concluído | [etapa1_jit_poc_run.log](file:///d:/GitHub/OUTROS/PORT/logs/etapa1_jit_poc_run.log) | `etapa1_jit_poc` (16,2 MB stripped) rodou `main.dol` com **`JITARM64`** no `23117RA68G` (`MT6789`, Android 16) por 3s: `pc` avançou de `0x8000403C` → `0x800DD280`, atingiu **494.870.022 ticks** (pico de +217,9M ticks em 0,25s ≈ **871 MHz** emulados entre `t=0.50s` e `t=0.75s`). Crash apenas no shutdown (`GCAdapter::Shutdown` sem `JavaVM*`) |
+| E2 | concluído (boot Vulkan) | [etapa2_vk_test.log](file:///d:/GitHub/OUTROS/PORT/logs/etapa2_vk_test.log) | APK `com.zgandroid.port` (11,16 MB, `arm64-v8a`, `libzgandroid.so` 16,48 MB alinhado a 16 KB) bootou `<disco>.rvz` com **`JITARM64 DC` + `Vulkan`** no `23117RA68G` (`2400x1080`): **59,99 FPS** na tela de aviso do Wii, **43–46 FPS** na abertura/cutscene, **47,8 bilhões de ticks** (~729 MHz = 100% clock real) sem crash após evitar duplo `ANativeWindow_release` e desativar `GFX_BACKEND_MULTITHREADING` |
+| E3 | concluído | [etapa3_test.log](file:///d:/GitHub/OUTROS/PORT/logs/etapa3_test.log) | **60/59 FPS estáveis em corrida**, controle externo e **analógico virtual circular** OK, save persistente OK (`user/Wii/title/00010000/<TITLE_ID_HEX>`), `onPause`/`onResume` OK, ícone `icon.jpg` + tela inicial (`SELECIONAR ISO / RVZ` + `RODAR JOGO` com rota salva) instalados e verificados |
+| E4 | em andamento | - | Otimizações aplicadas contra engasgos de áudio na Mali (`AUDIO_LATENCY=60`, `AUDIO_BUFFER_SIZE=160`, `SHADER_CACHE=true`, `EFB_ACCESS_ENABLE=false`, `DEFER_EFB_COPIES=true`, `SKIP_EFB_COPY_TO_RAM=true`, `SKIP_XFB_COPY_TO_RAM=true`, `IMMEDIATE_XFB=true`) |
+
+## Desempenho
+| Data | Preset | Modo | Pista | FPS médio | FPS mínimo |
+|---|---|---|---|---|---|
+| 2026-12-27 | quick | StaticRecomp | Pista 1 | 26 | 19 |
+| 2026-12-27 | release | StaticRecomp | Pista 1 | 26 | 19 |
+| 2026-12-27 | release | JIT64 | Pista 1 | 60 | 60 |
+| 2026-12-27 | Android E3 | JITARM64 DC + Vulkan (`23117RA68G` / `MT6789`) | Corrida (teste manual) | 60 | 59 |
+
+## Decisões
+- 2026-12-27: Estrutura do projeto criada dentro de `d:\GitHub\OUTROS\PORT\` (`ZG=/d/GitHub/OUTROS/PORT`) em vez de `C:\dev\zg\`.
+- 2026-12-27: Disco próprio do usuário armazenado localmente em pasta ignorada pelo Git (`meu disco do jogo/`).
+- 2026-12-27: Repositório do projeto renomeado para `ZeroGravity-Recomp` (`https://github.com/ronyasobral3/ZeroGravity-Recomp.git`), com `.gitignore` bloqueando disco do jogo, `SR-Source/`, `logs/` e binários.
+- 2026-12-27: Removidas menções a marcas, nomes de código e siglas do jogo original nos arquivos versionados.
+- 2026-12-27: **Decisão Seção 7 (MVP → Etapa 1):** priorizar **`JitArm64`** na Etapa 1, pois `StaticRecomp` atingiu 26/19 FPS no PC (`release` `-O2`) contra 60/60 FPS do `JIT64` (meta mínima de 30 FPS estáveis no PC não atingida pelo `StaticRecomp`).

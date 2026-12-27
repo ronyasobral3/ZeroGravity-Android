@@ -1,0 +1,30 @@
+# Game files, disc images, saves, and generated/compiled artifacts (NEVER commit)
+meu disco do jogo/
+*.rvz
+*.iso
+*.wbfs
+*.dol
+*.wad
+*.gci
+game_assets/
+src/recompiled/
+
+# Upstream clone & build outputs
+SR-Source/
+build/
+logs/
+*.log
+*.o
+*.obj
+*.exe
+*.dll
+*.so
+*.apk
+
+# Android build artifacts & copied assets
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/Sys/
