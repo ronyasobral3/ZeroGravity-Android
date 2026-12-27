@@ -64,7 +64,16 @@ gradle assembleDebug
 
 *(Nota: se você só vai alterar UI/Kotlin no Android e já possui `libzgandroid.so` em `android/app/src/main/jniLibs/arm64-v8a/`, não é necessário recompilar o C++.)*
 
+## Créditos e código-fonte correspondente (GPL-3.0)
+
+O binário Android (`libzgandroid.so`) incluído na Release é compilado a partir dos seguintes projetos open-source sem modificações nos seus fontes — as adaptações deste repositório ficam em `android/` e `scripts/`:
+
+- **Dolphin Emulator Project** (GPL-2.0-or-later) — base do runtime, `JitArm64`, `Vulkan` e `assets/Sys/`.
+- **KnivesDevilish/SR-Source** (GPL-3.0) — commit [`2255352843855fbf41644bbd3f01aa1be92c2ee3`](https://github.com/KnivesDevilish/SR-Source/commit/2255352843855fbf41644bbd3f01aa1be92c2ee3)
+- **KnivesDevilish/ModernGekko** (GPL-3.0) — commit [`308769e6b455302638f6aab1576d3521d2406ed1`](https://github.com/KnivesDevilish/ModernGekko/commit/308769e6b455302638f6aab1576d3521d2406ed1)
+- **KnivesDevilish/RecompCore** (GPL-2.0-or-later / GPL-3.0) — commit [`f15d630c3f4507f1cab2efd63c7b7eca92b02162`](https://github.com/KnivesDevilish/RecompCore/commit/f15d630c3f4507f1cab2efd63c7b7eca92b02162)
+
 ## Licença e contribuições
 
-- Código derivado de projetos GPL-3.0 segue os termos da **GPL-3.0**.
+- Este repositório e os binários derivados seguem os termos da **GNU General Public License v3.0 (GPL-3.0)** — veja [LICENSE](LICENSE).
 - Nunca envie (commit/push) arquivos do jogo, imagens de disco, saves, APKs contendo dados de terceiros ou código recompilado gerado a partir do disco.
