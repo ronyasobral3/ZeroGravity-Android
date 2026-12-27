@@ -4,15 +4,15 @@ plugins {
 }
 
 android {
-    namespace = "com.zerogravity.recomp"
+    namespace = "com.zerogravity.android"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.zerogravity.recomp"
+        applicationId = "com.zerogravity.android"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         ndk {
             abiFilters += "arm64-v8a"

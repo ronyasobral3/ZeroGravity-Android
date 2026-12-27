@@ -1,43 +1,46 @@
-# ZeroGravity-Recomp
+# ZeroGravity-Android
 
 > **Desenvolvimento:** Projeto feito com auxílio de IA, com revisão do desenvolvedor.
 >
-> **Aviso legal / Disclaimer:** Este projeto é **não oficial**, **sem fins lucrativos** e **não é afiliado, patrocinado ou endossado pela SEGA** (ou por qualquer titular dos direitos da obra original). Nenhum arquivo do jogo, imagem de disco, BIOS, save ou código gerado a partir do jogo é distribuído neste repositório ou nas Releases. Para utilizar o aplicativo, **o usuário deve fornecer os próprios arquivos originais** extraídos de sua cópia legítima.
+> **Aviso legal:** Este projeto é **não oficial**, **sem fins lucrativos** e **não é afiliado, patrocinado ou endossado pela SEGA** (ou por qualquer titular dos direitos da obra original). Nenhum arquivo do jogo, imagem de disco, BIOS, save ou código gerado a partir do jogo é distribuído neste repositório ou nas Releases. Para utilizar o aplicativo, **o usuário deve fornecer os próprios arquivos originais** extraídos de sua cópia legítima.
 
-Port experimental para **Android ARM64** (`arm64-v8a`, API 30+, alinhado a 16 KB) utilizando `JITARM64` e `Vulkan`, baseado em runtime derivado do Dolphin/ModernGekko (GPL-3.0).
+Launcher / frontend experimental dedicado para **Android ARM64** (`arm64-v8a`, API 30+, alinhado a 16 KB) baseado no núcleo do **Dolphin** (`JITARM64` + `Vulkan` + `Cubeb`, GPL-3.0).
+
+> **Nota técnica:** Este aplicativo **não é uma recompilação estática nativa nem uma descompilação**. Ele executa a imagem de disco fornecida pelo usuário por meio do núcleo **Dolphin `JITARM64`** embarcado em uma interface dedicada para Android. O modo `StaticRecomp` do projeto original (`SR-Source` / `RecompCore`) chegou a ser compilado e testado diretamente no aparelho Android ARM64 (`-O2`), mas ficou em **~17,7 FPS de média / 15,4 FPS de mínimo (~30% de velocidade)** em corrida real, contra **60 FPS de média / 59 FPS de mínimo (100% de velocidade)** no `JITARM64`. Por isso, o projeto foi mantido em `JITARM64` e renomeado para `ZeroGravity-Android` para evitar qualquer confusão.
 
 ## Download
 
 Baixe o APK mais recente na página de Releases:
 
-- **Pre-release atual:** [`v0.1.0`](https://github.com/ronyasobral3/ZeroGravity-Recomp/releases/tag/v0.1.0) (`ZeroGravity-Recomp-v0.1.0-arm64-v8a.apk`)
-- **SHA-256:** `EB74EB6D3BE00A04009580BBE68CF49681586B6CC16F22C15C0E32FCFE577F81`
+- **Pre-release atual:** [`v0.2.0`](https://github.com/ronyasobral3/ZeroGravity-Android/releases/tag/v0.2.0) (`ZeroGravity-Android-v0.2.0-arm64-v8a.apk`)
+- **SHA-256:** `9F499B2AC2B877A8611973720D5B36F43F9AE2AC39162FE591FF1790A9635150`
 
 ## Status atual
 
 - **Dispositivo testado:** `23117RA68G` (`MT6789` / Mali-G57 MC2, Android 16, `2400x1080`)
-- **Desempenho em corrida:** **60 FPS médio / 59 FPS mínimo** estáveis (`JITARM64 DC` + `Vulkan`, escala interna `1x`)
-- **Por que `JITARM64`?** Nos testes de benchmark do MVP no PC (`release`, `-O2`), o modo `StaticRecomp` atingiu **26/19 FPS** contra **60/60 FPS** do `JIT64`. No aparelho ARM64 real, o `JITARM64` atingiu ~100% da velocidade de clock nativa (~729 MHz).
+- **Desempenho em corrida (`JITARM64` + `Vulkan`):** **60 FPS de média / 59 FPS de mínimo** estáveis (`100% de velocidade`, escala interna `1x`)
+- **Comparativo medido no mesmo aparelho (`StaticRecomp` ARM64 `-O2`):** **~17,7 FPS de média / 15,4 FPS de mínimo** (`26%–35% de velocidade`, inviável para jogar — e `26/19 FPS` no PC contra `60/60 FPS` no `JIT64`)
 - **Recursos funcionando:**
   - Vídeo **Vulkan** com `AsynchronousSkipRendering` (2 threads) e `GFX_SHADER_CACHE`
   - Áudio nativo **Cubeb** (`AUDIO_LATENCY=60`, `AUDIO_BUFFER_SIZE=160`)
   - Controle físico (Bluetooth/USB) com mapeamento automático e ocultação automática dos botões virtuais ao pressionar qualquer botão (use o botão `PAD` para exibi-los novamente)
-  - Overlay de toque com **analógico virtual circular** (espelhado para o D-Pad nos menus), botões `A/B/X/Y`, `START`, `L (GC)`, `R (GD)` e botão `PAD` para ocultar/exibir
+  - Controles na tela (overlay) com **analógico virtual circular** (espelhado para o D-Pad nos menus), botões `A/B/X/Y`, `START`, `L (GC)`, `R (GD)` e botão `PAD` para ocultar/exibir
   - Saves persistentes na pasta privada do app e pausa/retorno (`onPause` / `onResume`)
-  - Tela inicial com seletor de arquivo e gravação da rota (evita copiar novamente o mesmo arquivo)
+  - Tela inicial com seletor de arquivo e gravação do caminho selecionado (evita copiar novamente o mesmo arquivo)
+  - Log de desempenho `[perf]` no `logcat` (FPS, VPS, velocidade em % e folga máxima a cada 2 s)
 
 ## Como instalar e usar no Android
 
-1. Baixe e instale o APK (`arm64-v8a`, Android 11+ com suporte a Vulkan). Talvez seja necessário permitir instalação de fontes desconhecidas (ou **Instalar via USB** em aparelhos HyperOS/MIUI).
-2. Abra o app **ZeroGravity** e toque em **`SELECIONAR ISO / RVZ`** para apontar para sua própria cópia do disco (`.iso`, `.rvz`, `.wbfs`, `.gcm` ou `.dol`).
-   - O aplicativo grava a rota do arquivo selecionado para não precisar selecioná-lo ou copiá-lo novamente nas próximas execuções.
+1. Baixe e instale o APK (`arm64-v8a`, Android 11+ com suporte a Vulkan). Talvez seja necessário permitir a instalação de fontes desconhecidas (ou **Instalar via USB** em aparelhos HyperOS/MIUI).
+2. Abra o app **ZeroGravity Android** e toque em **`SELECIONAR ISO / RVZ`** para apontar para sua própria cópia do disco (`.iso`, `.rvz`, `.wbfs`, `.gcm` ou `.dol`).
+   - O aplicativo salva o caminho do arquivo selecionado para não precisar selecioná-lo ou copiá-lo novamente nas próximas execuções.
 3. Toque em **`RODAR JOGO`**.
-4. Para usar controle físico, conecte-o via Bluetooth/USB e toque no botão **`PAD`** no canto superior esquerdo para ocultar o overlay de toque.
+4. Para usar controle físico, conecte-o via Bluetooth/USB — ao pressionar qualquer botão do controle, os botões virtuais somem automaticamente (toque em **`PAD`** no canto superior esquerdo caso queira reexibi-los).
 
 ## Problemas conhecidos
 
-- **Engasgos pontuais de áudio:** em GPUs Mali, alguns efeitos novos podem causar micro-engasgos na primeira passagem enquanto o shader é compilado. Nas execuções seguintes, o `GFX_SHADER_CACHE` reduz significativamente o problema.
-- **Arquitetura suportada:** apenas `arm64-v8a` (64-bit). Não há suporte a 32-bit.
+- **Engasgos pontuais de áudio:** em GPUs Mali, alguns efeitos novos podem causar microengasgos na primeira passagem enquanto o shader é compilado. Nas execuções seguintes, o `GFX_SHADER_CACHE` reduz significativamente o problema.
+- **Arquitetura suportada:** apenas `arm64-v8a` (64 bits). Não há suporte a 32 bits.
 
 ## Estrutura do repositório
 
@@ -62,11 +65,11 @@ cd android
 gradle assembleDebug
 ```
 
-*(Nota: se você só vai alterar UI/Kotlin no Android e já possui `libzgandroid.so` em `android/app/src/main/jniLibs/arm64-v8a/`, não é necessário recompilar o C++.)*
+*(Nota: se você for alterar apenas a interface/Kotlin no Android e já possuir `libzgandroid.so` em `android/app/src/main/jniLibs/arm64-v8a/`, não é necessário recompilar o C++.)*
 
 ## Créditos e código-fonte correspondente (GPL-3.0)
 
-O binário Android (`libzgandroid.so`) incluído na Release é compilado a partir dos seguintes projetos open-source sem modificações nos seus fontes — as adaptações deste repositório ficam em `android/` e `scripts/`:
+O binário Android (`libzgandroid.so`) incluído na Release é compilado a partir dos seguintes projetos de código aberto, sem modificações em seu código-fonte — as adaptações deste repositório ficam em `android/` e `scripts/`:
 
 - **Dolphin Emulator Project** (GPL-2.0-or-later) — base do runtime, `JitArm64`, `Vulkan` e `assets/Sys/`.
 - **KnivesDevilish/SR-Source** (GPL-3.0) — commit [`2255352843855fbf41644bbd3f01aa1be92c2ee3`](https://github.com/KnivesDevilish/SR-Source/commit/2255352843855fbf41644bbd3f01aa1be92c2ee3)

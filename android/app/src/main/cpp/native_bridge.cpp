@@ -29,6 +29,8 @@
 #include "Core/HW/SI/SI_Device.h"
 #include "Core/HW/Wiimote.h"
 #include "Core/Host.h"
+#include "Core/PowerPC/CPUCoreBase.h"
+#include "Core/PowerPC/JitInterface.h"
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/System.h"
 #include "InputCommon/ControllerEmu/ControlGroup/ControlGroup.h"
@@ -36,12 +38,13 @@
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/InputConfig.h"
 #include "UICommon/UICommon.h"
+#include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/Present.h"
 #include "VideoCommon/VideoConfig.h"
 
 namespace
 {
-constexpr const char* TAG = "ZeroGravityRecomp";
+constexpr const char* TAG = "ZeroGravityAndroid";
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
@@ -216,12 +219,12 @@ extern "C" {
 // Override libandroidcommon's JNI_OnLoad so it does not require org.dolphinemu.* Java classes.
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM*, void*)
 {
-  LOGI("JNI_OnLoad (ZeroGravityRecomp)");
+  LOGI("JNI_OnLoad (ZeroGravityAndroid)");
   return JNI_VERSION_1_6;
 }
 
 JNIEXPORT void JNICALL
-Java_com_zerogravity_recomp_MainActivity_nativeInit(JNIEnv* env, jobject, jstring j_user_dir,
+Java_com_zerogravity_android_MainActivity_nativeInit(JNIEnv* env, jobject, jstring j_user_dir,
                                                 jstring j_sys_dir, jstring j_gfx_backend,
                                                 jboolean j_enable_audio)
 {
@@ -300,7 +303,7 @@ Java_com_zerogravity_recomp_MainActivity_nativeInit(JNIEnv* env, jobject, jstrin
 }
 
 JNIEXPORT void JNICALL
-Java_com_zerogravity_recomp_MainActivity_nativeSetSurface(JNIEnv* env, jobject, jobject j_surface,
+Java_com_zerogravity_android_MainActivity_nativeSetSurface(JNIEnv* env, jobject, jobject j_surface,
                                                       jint width, jint height)
 {
   std::lock_guard<std::mutex> lock(g_surface_mutex);
@@ -328,7 +331,7 @@ Java_com_zerogravity_recomp_MainActivity_nativeSetSurface(JNIEnv* env, jobject, 
 }
 
 JNIEXPORT void JNICALL
-Java_com_zerogravity_recomp_MainActivity_nativeSetButton(JNIEnv*, jobject, jint button_id,
+Java_com_zerogravity_android_MainActivity_nativeSetButton(JNIEnv*, jobject, jint button_id,
                                                      jboolean pressed)
 {
   if (button_id < 0 || button_id >= 32)
@@ -341,7 +344,7 @@ Java_com_zerogravity_recomp_MainActivity_nativeSetButton(JNIEnv*, jobject, jint 
 }
 
 JNIEXPORT void JNICALL
-Java_com_zerogravity_recomp_MainActivity_nativeSetStick(JNIEnv*, jobject, jfloat main_x, jfloat main_y,
+Java_com_zerogravity_android_MainActivity_nativeSetStick(JNIEnv*, jobject, jfloat main_x, jfloat main_y,
                                                     jfloat c_x, jfloat c_y)
 {
   g_stick_x.store(main_x, std::memory_order_relaxed);
@@ -351,14 +354,14 @@ Java_com_zerogravity_recomp_MainActivity_nativeSetStick(JNIEnv*, jobject, jfloat
 }
 
 JNIEXPORT void JNICALL
-Java_com_zerogravity_recomp_MainActivity_nativeSetTriggers(JNIEnv*, jobject, jfloat l, jfloat r)
+Java_com_zerogravity_android_MainActivity_nativeSetTriggers(JNIEnv*, jobject, jfloat l, jfloat r)
 {
   g_l_analog.store(l, std::memory_order_relaxed);
   g_r_analog.store(r, std::memory_order_relaxed);
 }
 
 JNIEXPORT void JNICALL
-Java_com_zerogravity_recomp_MainActivity_nativeSetPaused(JNIEnv*, jobject, jboolean paused)
+Java_com_zerogravity_android_MainActivity_nativeSetPaused(JNIEnv*, jobject, jboolean paused)
 {
   if (!g_running.load())
     return;
@@ -370,7 +373,7 @@ Java_com_zerogravity_recomp_MainActivity_nativeSetPaused(JNIEnv*, jobject, jbool
 }
 
 JNIEXPORT void JNICALL
-Java_com_zerogravity_recomp_MainActivity_nativeStartGame(JNIEnv* env, jobject, jstring j_game_path)
+Java_com_zerogravity_android_MainActivity_nativeStartGame(JNIEnv* env, jobject, jstring j_game_path)
 {
   if (g_running.exchange(true))
     return;
@@ -423,15 +426,21 @@ Java_com_zerogravity_recomp_MainActivity_nativeStartGame(JNIEnv* env, jobject, j
       Core::HostDispatchJobs(system);
 
       const auto now = std::chrono::steady_clock::now();
-      if (std::chrono::duration_cast<std::chrono::seconds>(now - last_log).count() >= 5)
+      if (std::chrono::duration_cast<std::chrono::seconds>(now - last_log).count() >= 2)
       {
         last_log = now;
         const auto& ppc = system.GetPowerPC().GetPPCState();
         const u64 ticks = system.GetCoreTiming().GetTicks();
-        LOGI("[hb] state=%d pc=0x%08X ticks=%llu btns=0x%X",
-             static_cast<int>(Core::GetState(system)), ppc.pc,
-             static_cast<unsigned long long>(ticks),
-             g_buttons.load(std::memory_order_relaxed));
+        const auto* jit_core = system.GetJitInterface().GetCore();
+        const char* core_name = jit_core ? jit_core->GetName() : "none";
+        const auto& perf = system.GetPerfMetrics();
+        const double fps = perf.GetFPS();
+        const double vps = perf.GetVPS();
+        const double speed_pct = perf.GetSpeed() * 100.0;
+        const double max_speed_pct = perf.GetMaxSpeed() * 100.0;
+        LOGI("[perf] core=%s fps=%.1f vps=%.1f speed=%.0f%% max=%.0f%% pc=0x%08X ticks=%llu",
+             core_name, fps, vps, speed_pct, max_speed_pct, ppc.pc,
+             static_cast<unsigned long long>(ticks));
       }
     }
 
@@ -446,7 +455,7 @@ Java_com_zerogravity_recomp_MainActivity_nativeStartGame(JNIEnv* env, jobject, j
 }
 
 JNIEXPORT void JNICALL
-Java_com_zerogravity_recomp_MainActivity_nativeStopGame(JNIEnv*, jobject)
+Java_com_zerogravity_android_MainActivity_nativeStopGame(JNIEnv*, jobject)
 {
   LOGI("nativeStopGame");
   g_running.store(false);

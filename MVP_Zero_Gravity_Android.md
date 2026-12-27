@@ -1,4 +1,4 @@
-# ZeroGravity-Recomp (Android): plano de execução (v2)
+# ZeroGravity-Android: plano de execução (v2)
 
 Documento para uma pessoa **ou** um agente de IA conduzir o projeto do zero, no Windows.
 

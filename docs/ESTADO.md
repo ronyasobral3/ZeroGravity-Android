@@ -3,9 +3,9 @@
 - Commit do SR-Source: 2255352843855fbf41644bbd3f01aa1be92c2ee3 (branch `android-mvp`)
 - Máquina (CPU, GPU, RAM): a preencher
 - Celular (modelo, chip, Android): 23117RA68G (emerald_global), MT6789 (mt6789), Android 16 (`arm64-v8a`)
-- Tarefa atual: Etapa 4 - Desempenho e polimento (engasgos de áudio na Mali + estabilidade)
+- Tarefa atual: Etapa 4 - Renomeação para `ZeroGravity-Android` (`com.zerogravity.android`) e consolidação em `JITARM64` + `Vulkan`
 - Bloqueio atual: nenhum
-- Próximo passo: Reteste de áudio após otimizações EFB/shader cache/buffer no `23117RA68G`; depois teste de 30 min e documentação/commit
+- Próximo passo: Renomear repositório no GitHub para `ZeroGravity-Android`, atualizar release e realizar teste prolongado de estabilidade
 
 ## Tarefas
 | ID | Status | Log | Observações |
@@ -23,7 +23,7 @@
 | E1-PoC | concluído | [etapa1_jit_poc_run.log](file:///d:/GitHub/OUTROS/PORT/logs/etapa1_jit_poc_run.log) | `etapa1_jit_poc` (16,2 MB stripped) rodou `main.dol` com **`JITARM64`** no `23117RA68G` (`MT6789`, Android 16) por 3s: `pc` avançou de `0x8000403C` → `0x800DD280`, atingiu **494.870.022 ticks** (pico de +217,9M ticks em 0,25s ≈ **871 MHz** emulados entre `t=0.50s` e `t=0.75s`). Crash apenas no shutdown (`GCAdapter::Shutdown` sem `JavaVM*`) |
 | E2 | concluído (boot Vulkan) | [etapa2_vk_test.log](file:///d:/GitHub/OUTROS/PORT/logs/etapa2_vk_test.log) | APK `com.zgandroid.port` (11,16 MB, `arm64-v8a`, `libzgandroid.so` 16,48 MB alinhado a 16 KB) bootou `<disco>.rvz` com **`JITARM64 DC` + `Vulkan`** no `23117RA68G` (`2400x1080`): **59,99 FPS** na tela de aviso do Wii, **43–46 FPS** na abertura/cutscene, **47,8 bilhões de ticks** (~729 MHz = 100% clock real) sem crash após evitar duplo `ANativeWindow_release` e desativar `GFX_BACKEND_MULTITHREADING` |
 | E3 | concluído | [etapa3_test.log](file:///d:/GitHub/OUTROS/PORT/logs/etapa3_test.log) | **60/59 FPS estáveis em corrida**, controle externo e **analógico virtual circular** OK, save persistente OK (`user/Wii/title/00010000/<TITLE_ID_HEX>`), `onPause`/`onResume` OK, ícone `icon.jpg` + tela inicial (`SELECIONAR ISO / RVZ` + `RODAR JOGO` com rota salva) instalados e verificados |
-| E4 | em andamento | - | Otimizações aplicadas contra engasgos de áudio na Mali (`AUDIO_LATENCY=60`, `AUDIO_BUFFER_SIZE=160`, `SHADER_CACHE=true`, `EFB_ACCESS_ENABLE=false`, `DEFER_EFB_COPIES=true`, `SKIP_EFB_COPY_TO_RAM=true`, `SKIP_XFB_COPY_TO_RAM=true`, `IMMEDIATE_XFB=true`) |
+| E4 | concluído (validação `StaticRecomp` ARM64 + renomeação) | - | Otimizações aplicadas na Mali (`AUDIO_LATENCY=60`, `AUDIO_BUFFER_SIZE=160`, `SHADER_CACHE=true`, hacks EFB/XFB); ocultação automática dos botões virtuais ao usar controle externo; módulo `StaticRecomp` ARM64 `-O2` (189 chunks, 70,4 MB stripped) compilado e testado localmente no `23117RA68G` (`mod_active=1`, `StaticRecompIdlePC=0x80059F08`): **~17,7 FPS médio / 15,4 FPS mín (26%–35% speed)** em corrida real. Módulo local removido; app/pacote/docs renomeados para `ZeroGravity-Android` (`com.zerogravity.android`) |
 
 ## Desempenho
 | Data | Preset | Modo | Pista | FPS médio | FPS mínimo |
@@ -32,11 +32,11 @@
 | 2026-12-27 | release | StaticRecomp | Pista 1 | 26 | 19 |
 | 2026-12-27 | release | JIT64 | Pista 1 | 60 | 60 |
 | 2026-12-27 | Android E3 | JITARM64 DC + Vulkan (`23117RA68G` / `MT6789`) | Corrida (teste manual) | 60 | 59 |
+| 2026-12-27 | Android E4 | StaticRecomp ARM64 `-O2` + Vulkan (`23117RA68G` / `MT6789`, `mod_active=1`) | Corrida (log `[perf]` ADB) | 17,7 | 15,4 |
 
 ## Decisões
 - 2026-12-27: Estrutura do projeto criada dentro de `d:\GitHub\OUTROS\PORT\` (`ZG=/d/GitHub/OUTROS/PORT`) em vez de `C:\dev\zg\`.
 - 2026-12-27: Disco próprio do usuário armazenado localmente em pasta ignorada pelo Git (`meu disco do jogo/`).
-- 2026-12-27: Repositório do projeto renomeado para `ZeroGravity-Recomp` (`https://github.com/ronyasobral3/ZeroGravity-Recomp.git`), com `.gitignore` bloqueando disco do jogo, `SR-Source/`, `logs/` e binários.
 - 2026-12-27: Removidas menções a marcas, nomes de código e siglas do jogo original nos arquivos versionados.
-- 2026-12-27: `applicationId` e pacote Android renomeados de `com.zgandroid.port` para `com.zerogravity.recomp`.
-- 2026-12-27: **Decisão Seção 7 (MVP → Etapa 1):** priorizar **`JitArm64`** na Etapa 1, pois `StaticRecomp` atingiu 26/19 FPS no PC (`release` `-O2`) contra 60/60 FPS do `JIT64` (meta mínima de 30 FPS estáveis no PC não atingida pelo `StaticRecomp`).
+- 2026-12-27: **Decisão Seção 7 (MVP → Etapa 1):** priorizar **`JitArm64`** na Etapa 1, pois `StaticRecomp` atingiu 26/19 FPS no PC (`release` `-O2`) contra 60/60 FPS do `JIT64`.
+- 2026-12-27: **Decisão pós-teste `StaticRecomp` no celular:** após confirmar `17,7 / 15,4 FPS` (`~30% speed`) no `StaticRecomp` ARM64 `-O2` diretamente no `23117RA68G` contra `60 / 59 FPS` no `JITARM64`, manter o foco em `JITARM64` e renomear projeto, app, pacote (`com.zerogravity.android`) e documentação para **`ZeroGravity-Android`** para deixar explícito que não se trata de recompilação estática.

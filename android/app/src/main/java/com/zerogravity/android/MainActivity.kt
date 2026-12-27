@@ -1,4 +1,4 @@
-package com.zerogravity.recomp
+package com.zerogravity.android
 
 import android.app.Activity
 import android.content.Context
@@ -39,7 +39,7 @@ import kotlin.math.hypot
 class MainActivity : Activity(), SurfaceHolder.Callback {
 
     companion object {
-        private const val TAG = "ZeroGravityRecomp"
+        private const val TAG = "ZeroGravityAndroid"
         private const val REQ_PICK_GAME = 1001
         private const val PREFS_NAME = "zg_prefs"
         private const val KEY_GAME_PATH = "selected_game_path"
@@ -213,7 +213,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             setPadding((20 * d).toInt(), 0, 0, 0)
         }
         val title = TextView(this).apply {
-            text = "ZeroGravity-Recomp"
+            text = "ZeroGravity Android"
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(0xFFFFFFFF.toInt())
