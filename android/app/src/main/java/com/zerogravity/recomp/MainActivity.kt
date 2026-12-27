@@ -1,4 +1,4 @@
-package com.zgandroid.port
+package com.zerogravity.recomp
 
 import android.app.Activity
 import android.content.Context
@@ -39,7 +39,7 @@ import kotlin.math.hypot
 class MainActivity : Activity(), SurfaceHolder.Callback {
 
     companion object {
-        private const val TAG = "ZGAndroid"
+        private const val TAG = "ZeroGravityRecomp"
         private const val REQ_PICK_GAME = 1001
         private const val PREFS_NAME = "zg_prefs"
         private const val KEY_GAME_PATH = "selected_game_path"

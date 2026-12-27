@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.zgandroid.port"
+    namespace = "com.zerogravity.recomp"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.zgandroid.port"
+        applicationId = "com.zerogravity.recomp"
         minSdk = 30
         targetSdk = 35
         versionCode = 1

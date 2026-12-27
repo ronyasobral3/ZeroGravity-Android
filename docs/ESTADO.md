@@ -38,4 +38,5 @@
 - 2026-12-27: Disco próprio do usuário armazenado localmente em pasta ignorada pelo Git (`meu disco do jogo/`).
 - 2026-12-27: Repositório do projeto renomeado para `ZeroGravity-Recomp` (`https://github.com/ronyasobral3/ZeroGravity-Recomp.git`), com `.gitignore` bloqueando disco do jogo, `SR-Source/`, `logs/` e binários.
 - 2026-12-27: Removidas menções a marcas, nomes de código e siglas do jogo original nos arquivos versionados.
+- 2026-12-27: `applicationId` e pacote Android renomeados de `com.zgandroid.port` para `com.zerogravity.recomp`.
 - 2026-12-27: **Decisão Seção 7 (MVP → Etapa 1):** priorizar **`JitArm64`** na Etapa 1, pois `StaticRecomp` atingiu 26/19 FPS no PC (`release` `-O2`) contra 60/60 FPS do `JIT64` (meta mínima de 30 FPS estáveis no PC não atingida pelo `StaticRecomp`).

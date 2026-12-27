@@ -41,7 +41,7 @@
 
 namespace
 {
-constexpr const char* TAG = "ZGAndroid";
+constexpr const char* TAG = "ZeroGravityRecomp";
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
@@ -216,12 +216,12 @@ extern "C" {
 // Override libandroidcommon's JNI_OnLoad so it does not require org.dolphinemu.* Java classes.
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM*, void*)
 {
-  LOGI("JNI_OnLoad (ZGAndroid E3)");
+  LOGI("JNI_OnLoad (ZeroGravityRecomp)");
   return JNI_VERSION_1_6;
 }
 
 JNIEXPORT void JNICALL
-Java_com_zgandroid_port_MainActivity_nativeInit(JNIEnv* env, jobject, jstring j_user_dir,
+Java_com_zerogravity_recomp_MainActivity_nativeInit(JNIEnv* env, jobject, jstring j_user_dir,
                                                 jstring j_sys_dir, jstring j_gfx_backend,
                                                 jboolean j_enable_audio)
 {
@@ -300,7 +300,7 @@ Java_com_zgandroid_port_MainActivity_nativeInit(JNIEnv* env, jobject, jstring j_
 }
 
 JNIEXPORT void JNICALL
-Java_com_zgandroid_port_MainActivity_nativeSetSurface(JNIEnv* env, jobject, jobject j_surface,
+Java_com_zerogravity_recomp_MainActivity_nativeSetSurface(JNIEnv* env, jobject, jobject j_surface,
                                                       jint width, jint height)
 {
   std::lock_guard<std::mutex> lock(g_surface_mutex);
@@ -328,7 +328,7 @@ Java_com_zgandroid_port_MainActivity_nativeSetSurface(JNIEnv* env, jobject, jobj
 }
 
 JNIEXPORT void JNICALL
-Java_com_zgandroid_port_MainActivity_nativeSetButton(JNIEnv*, jobject, jint button_id,
+Java_com_zerogravity_recomp_MainActivity_nativeSetButton(JNIEnv*, jobject, jint button_id,
                                                      jboolean pressed)
 {
   if (button_id < 0 || button_id >= 32)
@@ -341,7 +341,7 @@ Java_com_zgandroid_port_MainActivity_nativeSetButton(JNIEnv*, jobject, jint butt
 }
 
 JNIEXPORT void JNICALL
-Java_com_zgandroid_port_MainActivity_nativeSetStick(JNIEnv*, jobject, jfloat main_x, jfloat main_y,
+Java_com_zerogravity_recomp_MainActivity_nativeSetStick(JNIEnv*, jobject, jfloat main_x, jfloat main_y,
                                                     jfloat c_x, jfloat c_y)
 {
   g_stick_x.store(main_x, std::memory_order_relaxed);
@@ -351,14 +351,14 @@ Java_com_zgandroid_port_MainActivity_nativeSetStick(JNIEnv*, jobject, jfloat mai
 }
 
 JNIEXPORT void JNICALL
-Java_com_zgandroid_port_MainActivity_nativeSetTriggers(JNIEnv*, jobject, jfloat l, jfloat r)
+Java_com_zerogravity_recomp_MainActivity_nativeSetTriggers(JNIEnv*, jobject, jfloat l, jfloat r)
 {
   g_l_analog.store(l, std::memory_order_relaxed);
   g_r_analog.store(r, std::memory_order_relaxed);
 }
 
 JNIEXPORT void JNICALL
-Java_com_zgandroid_port_MainActivity_nativeSetPaused(JNIEnv*, jobject, jboolean paused)
+Java_com_zerogravity_recomp_MainActivity_nativeSetPaused(JNIEnv*, jobject, jboolean paused)
 {
   if (!g_running.load())
     return;
@@ -370,7 +370,7 @@ Java_com_zgandroid_port_MainActivity_nativeSetPaused(JNIEnv*, jobject, jboolean 
 }
 
 JNIEXPORT void JNICALL
-Java_com_zgandroid_port_MainActivity_nativeStartGame(JNIEnv* env, jobject, jstring j_game_path)
+Java_com_zerogravity_recomp_MainActivity_nativeStartGame(JNIEnv* env, jobject, jstring j_game_path)
 {
   if (g_running.exchange(true))
     return;
@@ -446,7 +446,7 @@ Java_com_zgandroid_port_MainActivity_nativeStartGame(JNIEnv* env, jobject, jstri
 }
 
 JNIEXPORT void JNICALL
-Java_com_zgandroid_port_MainActivity_nativeStopGame(JNIEnv*, jobject)
+Java_com_zerogravity_recomp_MainActivity_nativeStopGame(JNIEnv*, jobject)
 {
   LOGI("nativeStopGame");
   g_running.store(false);

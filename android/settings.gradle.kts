@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ZGAndroid"
+rootProject.name = "ZeroGravityRecomp"
 include(":app")
