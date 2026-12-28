@@ -30,19 +30,24 @@
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/SYSCONFSettings.h"
+#include "Core/Config/WiimoteSettings.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
 #include "Core/DolphinAnalytics.h"
+#include "Core/HW/EXI/EXI_Device.h"
 #include "Core/HW/GCPad.h"
 #include "Core/HW/GCPadEmu.h"
 #include "Core/HW/SI/SI_Device.h"
 #include "Core/HW/Wiimote.h"
+#include "Core/HW/WiimoteEmu/ExtensionPort.h"
+#include "Core/HW/WiimoteEmu/WiimoteEmu.h"
 #include "Core/Host.h"
 #include "Core/PowerPC/CPUCoreBase.h"
 #include "Core/PowerPC/JitInterface.h"
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/State.h"
 #include "Core/System.h"
+#include "InputCommon/ControllerEmu/ControlGroup/Attachments.h"
 #include "InputCommon/ControllerEmu/ControlGroup/ControlGroup.h"
 #include "InputCommon/ControllerEmu/ControllerEmu.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
@@ -98,6 +103,7 @@ std::atomic<bool> g_running{false};
 std::thread g_emu_host_thread;
 std::string g_user_dir;
 std::string g_gfx_backend = "Vulkan";
+std::atomic<int> g_controller_profile{1};  // 0=GC pure, 1=GC+Wiimote, 2=Classic Controller
 std::atomic<int> g_batt_temp_deci_c{0};
 std::atomic<int> g_batt_pct{-1};
 std::atomic<int> g_thermal_status{-1};
@@ -254,6 +260,83 @@ std::optional<ControlState> WiimoteOverride(const std::string_view group,
   return std::nullopt;
 }
 
+std::optional<ControlState> ClassicOverride(const std::string_view group,
+                                            const std::string_view control, ControlState)
+{
+  if (group == "Buttons")
+  {
+    if (control == "A") return BtnVal(BTN_A);
+    if (control == "B") return BtnVal(BTN_B);
+    if (control == "X") return BtnVal(BTN_X);
+    if (control == "Y") return BtnVal(BTN_Y);
+    if (control == "ZR") return BtnVal(BTN_Z);
+    if (control == "+") return BtnVal(BTN_START);
+  }
+  else if (group == "D-Pad")
+  {
+    if (control == "Up") return BtnVal(BTN_DUP);
+    if (control == "Down") return BtnVal(BTN_DDOWN);
+    if (control == "Left") return BtnVal(BTN_DLEFT);
+    if (control == "Right") return BtnVal(BTN_DRIGHT);
+  }
+  else if (group == "Triggers")
+  {
+    if (control == "L") return BtnVal(BTN_L);
+    if (control == "R") return BtnVal(BTN_R);
+    if (control == "L-Analog")
+      return std::max(BtnVal(BTN_L), static_cast<double>(g_l_analog.load(std::memory_order_relaxed)));
+    if (control == "R-Analog")
+      return std::max(BtnVal(BTN_R), static_cast<double>(g_r_analog.load(std::memory_order_relaxed)));
+  }
+  else if (group == "Left Stick")
+  {
+    if (control == "X") return static_cast<double>(g_stick_x.load(std::memory_order_relaxed));
+    if (control == "Y") return static_cast<double>(g_stick_y.load(std::memory_order_relaxed));
+  }
+  else if (group == "Right Stick")
+  {
+    if (control == "X") return static_cast<double>(g_cstick_x.load(std::memory_order_relaxed));
+    if (control == "Y") return static_cast<double>(g_cstick_y.load(std::memory_order_relaxed));
+  }
+  return std::nullopt;
+}
+
+void ApplyControllerProfile(int profile)
+{
+  const int p = std::clamp(profile, 0, 2);
+  g_controller_profile.store(p, std::memory_order_relaxed);
+
+  const auto si_dev = (p == 2) ? SerialInterface::SIDevices::SIDEVICE_NONE
+                               : SerialInterface::SIDevices::SIDEVICE_GC_CONTROLLER;
+  const auto wm_src = (p == 0) ? WiimoteSource::None : WiimoteSource::Emulated;
+  const u32 ext_num = (p == 2) ? static_cast<u32>(WiimoteEmu::ExtensionNumber::CLASSIC)
+                               : static_cast<u32>(WiimoteEmu::ExtensionNumber::NONE);
+
+  Config::SetBaseOrCurrent(Config::GetInfoForSIDevice(0), si_dev);
+  Config::SetBaseOrCurrent(Config::WIIMOTE_1_SOURCE, wm_src);
+
+  if (auto* wm_cfg = Wiimote::GetConfig())
+  {
+    if (auto* wm_base = wm_cfg->GetController(0))
+    {
+      auto* wm_emu = static_cast<WiimoteEmu::Wiimote*>(wm_base);
+      if (auto* grp = wm_emu->GetWiimoteGroup(WiimoteEmu::WiimoteGroup::Attachments))
+      {
+        auto* att = static_cast<ControllerEmu::Attachments*>(grp);
+        att->SetSelectedAttachment(ext_num);
+        const auto& list = att->GetAttachmentList();
+        const auto classic_idx = static_cast<std::size_t>(WiimoteEmu::ExtensionNumber::CLASSIC);
+        if (classic_idx < list.size() && list[classic_idx])
+        {
+          list[classic_idx]->SetInputOverrideFunction(ClassicOverride);
+        }
+      }
+    }
+  }
+  LOGI("ApplyControllerProfile: profile=%d (si=%d, wm1=%d, ext=%u)",
+       p, static_cast<int>(si_dev), static_cast<int>(wm_src), ext_num);
+}
+
 std::string JStringToStd(JNIEnv* env, jstring jstr)
 {
   if (!jstr)
@@ -351,6 +434,9 @@ Java_com_zerogravity_android_MainActivity_nativeInit(JNIEnv* env, jobject, jstri
   Config::SetBaseOrCurrent(Config::MAIN_AUDIO_LATENCY, 60);
   Config::SetBaseOrCurrent(Config::MAIN_AUDIO_BUFFER_SIZE, 160);
   Config::SetBaseOrCurrent(Config::MAIN_AUDIO_FILL_GAPS, true);
+  Config::SetBaseOrCurrent(Config::MAIN_AUDIO_PRESERVE_PITCH, true);
+  Config::SetBaseOrCurrent(Config::MAIN_SLOT_A,
+                           ExpansionInterface::EXIDeviceType::MemoryCardFolder);
   Config::SetBaseOrCurrent(Config::GFX_SHOW_FPS, true);
   Config::SetBaseOrCurrent(Config::GFX_EFB_SCALE, 1);
   Config::SetBaseOrCurrent(Config::GFX_BACKEND_MULTITHREADING, false);
@@ -392,6 +478,7 @@ Java_com_zerogravity_android_MainActivity_nativeInit(JNIEnv* env, jobject, jstri
       LOGI("Wiimote 1 InputOverride installed");
     }
   }
+  ApplyControllerProfile(g_controller_profile.load(std::memory_order_relaxed));
 
   LOGI("Save root (Wii): %s", File::GetUserPath(D_WIIROOT_IDX).c_str());
   LOGI("nativeInit done (CPUCore=JITARM64, GFX=%s, Audio=%s)",
@@ -515,7 +602,11 @@ Java_com_zerogravity_android_MainActivity_nativeApplySettings(JNIEnv* env, jobje
                                                               jboolean show_fps,
                                                               jint cpu_clock_pct,
                                                               jboolean vbi_skip,
-                                                              jboolean gpu_tex_decode)
+                                                              jboolean gpu_tex_decode,
+                                                              jint controller_profile,
+                                                              jboolean audio_stretch,
+                                                              jint audio_volume,
+                                                              jint audio_latency_ms)
 {
   const std::string requested_gfx = JStringToStd(env, j_gfx_backend);
   if (requested_gfx == "Vulkan" || requested_gfx == "OGL")
@@ -525,6 +616,8 @@ Java_com_zerogravity_android_MainActivity_nativeApplySettings(JNIEnv* env, jobje
 
   const int clamped_scale = std::clamp(static_cast<int>(efb_scale), 1, 3);
   const int clamped_clock = std::clamp(static_cast<int>(cpu_clock_pct), 50, 150);
+  const int clamped_vol = std::clamp(static_cast<int>(audio_volume), 0, 100);
+  const int clamped_lat = std::clamp(static_cast<int>(audio_latency_ms), 20, 120);
 
   AspectMode aspect = AspectMode::ForceWide;
   bool widescreen = true;
@@ -562,15 +655,24 @@ Java_com_zerogravity_android_MainActivity_nativeApplySettings(JNIEnv* env, jobje
   Config::SetBaseOrCurrent(Config::MAIN_OVERCLOCK, static_cast<float>(clamped_clock) / 100.0f);
   Config::SetBaseOrCurrent(Config::GFX_HACK_VI_SKIP, static_cast<bool>(vbi_skip));
   Config::SetBaseOrCurrent(Config::GFX_ENABLE_GPU_TEXTURE_DECODING, static_cast<bool>(gpu_tex_decode));
+  Config::SetBaseOrCurrent(Config::MAIN_AUDIO_FILL_GAPS, static_cast<bool>(audio_stretch));
+  Config::SetBaseOrCurrent(Config::MAIN_AUDIO_PRESERVE_PITCH, static_cast<bool>(audio_stretch));
+  Config::SetBaseOrCurrent(Config::MAIN_AUDIO_VOLUME, clamped_vol);
+  Config::SetBaseOrCurrent(Config::MAIN_AUDIO_LATENCY, clamped_lat);
+  Config::SetBaseOrCurrent(Config::MAIN_SLOT_A,
+                           ExpansionInterface::EXIDeviceType::MemoryCardFolder);
   Config::SetBaseOrCurrent(Config::GFX_FAST_DEPTH_CALC, true);
   Config::SetBaseOrCurrent(Config::GFX_HACK_FAST_TEXTURE_SAMPLING, true);
   Config::SetBaseOrCurrent(Config::GFX_HACK_EFB_EMULATE_FORMAT_CHANGES, false);
   Config::SetBaseOrCurrent(Config::GFX_ENHANCE_ARBITRARY_MIPMAP_DETECTION, false);
+  ApplyControllerProfile(static_cast<int>(controller_profile));
 
-  LOGI("nativeApplySettings: gfx=%s scale=%dx aspect=%d widescreen=%d show_fps=%d cpu_clock=%d%% vbi_skip=%d gpu_tex=%d",
+  LOGI("nativeApplySettings: gfx=%s scale=%dx aspect=%d widescreen=%d show_fps=%d cpu_clock=%d%% "
+       "vbi_skip=%d gpu_tex=%d ctrl_profile=%d audio_stretch=%d vol=%d%% lat=%dms",
        g_gfx_backend.c_str(), clamped_scale, static_cast<int>(aspect),
        widescreen ? 1 : 0, show_fps ? 1 : 0, clamped_clock,
-       vbi_skip ? 1 : 0, gpu_tex_decode ? 1 : 0);
+       vbi_skip ? 1 : 0, gpu_tex_decode ? 1 : 0, static_cast<int>(controller_profile),
+       audio_stretch ? 1 : 0, clamped_vol, clamped_lat);
 }
 
 JNIEXPORT jintArray JNICALL
@@ -670,6 +772,7 @@ Java_com_zerogravity_android_MainActivity_nativeStartGame(JNIEnv* env, jobject, 
       std::fprintf(diag_fp,
                    "# session_start=%s gfx=%s scale=%dx aspect=%d widescreen=%d "
                    "cpu_clock=%.0f%% oc_en=%d vbi_skip=%d gpu_tex=%d arb_mip=%d "
+                   "ctrl_profile=%d audio_stretch=%d audio_vol=%d "
                    "shader_mode=%d shader_threads=%d audio_lat=%d audio_buf=%d "
                    "efb_access=%d defer_efb=%d skip_efb_ram=%d skip_xfb_ram=%d imm_xfb=%d\n",
                    tbuf, g_gfx_backend.c_str(), Config::Get(Config::GFX_EFB_SCALE),
@@ -680,6 +783,9 @@ Java_com_zerogravity_android_MainActivity_nativeStartGame(JNIEnv* env, jobject, 
                    Config::Get(Config::GFX_HACK_VI_SKIP) ? 1 : 0,
                    Config::Get(Config::GFX_ENABLE_GPU_TEXTURE_DECODING) ? 1 : 0,
                    Config::Get(Config::GFX_ENHANCE_ARBITRARY_MIPMAP_DETECTION) ? 1 : 0,
+                   g_controller_profile.load(std::memory_order_relaxed),
+                   Config::Get(Config::MAIN_AUDIO_PRESERVE_PITCH) ? 1 : 0,
+                   Config::Get(Config::MAIN_AUDIO_VOLUME),
                    static_cast<int>(Config::Get(Config::GFX_SHADER_COMPILATION_MODE)),
                    Config::Get(Config::GFX_SHADER_COMPILER_THREADS),
                    Config::Get(Config::MAIN_AUDIO_LATENCY),

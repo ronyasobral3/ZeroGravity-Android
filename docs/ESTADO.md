@@ -3,9 +3,9 @@
 - Commit do SR-Source: 2255352843855fbf41644bbd3f01aa1be92c2ee3 (branch `android-mvp`)
 - Máquina (CPU, GPU, RAM): a preencher
 - Celular (modelo, chip, Android): 23117RA68G (emerald_global), MT6789 (mt6789), Android 16 (`arm64-v8a`)
-- Tarefa atual: `v0.5.0` pronta (redesenho completo de UI/UX em **Electric Indigo & Carbon**, 3 slots de Save State com prévia `PixelCopy`, editor com grade/snap e migração automática de layout); plano de evolução (`v0.6.0`–`v0.9.0+`) aprovado
+- Tarefa atual: **`v0.6.0` (Fase 1) implementada e instalada no aparelho para validação** — inclui nova UI **Electric Indigo & Carbon**, 3 slots visuais de Save State (`PixelCopy`), perfis de controle (`GameCube puro` / `GC + Wiimote` / `Classic`), aba **Áudio** (*Audio Stretching*, volume, latência), *Deadzone*, vibração tátil, gatilhos `AXIS_BRAKE`/`AXIS_GAS`, botões opcionais no HUD (`Z`, `D-Pad`, `C-Stick`) e Memory Card GC (`GCI Folder`)
 - Bloqueio atual: nenhum
-- Próximo passo: Commit/push e publicação da release `v0.5.0`, seguido da Fase 1 (`v0.6.0`: perfis de controle GameCube/Wiimote/Classic, Audio Stretching, gatilhos `AXIS_BRAKE`/`AXIS_GAS`, deadzone e Memory Card GCI)
+- Próximo passo: Teste de gameplay da `v0.6.0` no aparelho pelo usuário (inclusive testando perfil `GameCube puro` e *Audio Stretching*), seguido de commit/push e publicação da Release `v0.6.0` no GitHub (e depois Fase 2: `v0.7.0`)
 
 ## Tarefas
 | ID | Status | Log | Observações |
@@ -45,7 +45,7 @@
 - 2026-12-27: **Decisão pós-teste `StaticRecomp` no celular:** após confirmar `17,7 / 15,4 FPS` (`~30% speed`) no `StaticRecomp` ARM64 `-O2` diretamente no `23117RA68G` contra `60 / 59 FPS` no `JITARM64`, manter o foco em `JITARM64` e renomear projeto, app, pacote (`com.zerogravity.android`) e documentação para **`ZeroGravity-Android`** para deixar explícito que não se trata de recompilação estática.
 
 ## Tarefas futuras (Roadmap aprovado)
-- **Fase 1 (`v0.6.0`):** Perfis de entrada configuráveis (GameCube puro com Wiimote 1 desligado vs. GameCube + Wiimote auxiliar / Classic Controller), *Audio Stretching* + volume/latência, suporte a `AXIS_BRAKE`/`AXIS_GAS` + *deadzone* + vibração tátil, botões opcionais no HUD (`Z`, `D-Pad`, `C-Stick`) e Memory Card GC (`GCI Folder`).
+- **Fase 1 (`v0.6.0`) — concluída (em teste no aparelho):** Perfis de entrada configuráveis (GameCube puro vs. GC + Wiimote vs. Classic Controller), *Audio Stretching* + volume/latência, `AXIS_BRAKE`/`AXIS_GAS` + *deadzone* + vibração tátil, botões opcionais no HUD (`Z`, `D-Pad`, `C-Stick`) e Memory Card GC (`GCI Folder`).
 - **Fase 2 (`v0.7.0`):** Perfis de precisão gráfica (`Desempenho` / `Equilibrado` / `Precisão`), seleção de modo de shaders / anisotrópico / widescreen hack, Fast-Forward e Reset no Menu Rápido, overlay de telemetria nativo + interruptor do log CSV, e tratamento de erros `Host_Error()` via JNI + Vulkan `required="false"`.
 - **Fase 3 (`v0.8.0`):** Biblioteca de pasta de jogos + lista de recentes com metadados via `DiscIO`, abertura sem cópia via `ParcelFileDescriptor` (SAF) e configurações por jogo.
 - **Fase 4 (`v0.9.0+`):** Modularização do `MainActivity.kt`, drivers Vulkan customizados (Adreno / Turnip), multi-jogador (Portas 1–4), cheats (Gecko/AR) e R8/ProGuard.

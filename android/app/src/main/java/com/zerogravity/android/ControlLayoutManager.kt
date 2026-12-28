@@ -23,25 +23,32 @@ object ControlLayoutManager {
     const val CTRL_STICK = "stick"
     const val CTRL_L = "l"
     const val CTRL_R = "r"
+    const val CTRL_Z = "z"
     const val CTRL_A = "a"
     const val CTRL_B = "b"
     const val CTRL_X = "x"
     const val CTRL_Y = "y"
     const val CTRL_START = "start"
+    const val CTRL_DPAD = "dpad"
+    const val CTRL_CSTICK = "cstick"
 
     val ALL_CONTROLS = listOf(
-        CTRL_STICK, CTRL_L, CTRL_R, CTRL_A, CTRL_B, CTRL_X, CTRL_Y, CTRL_START
+        CTRL_STICK, CTRL_L, CTRL_R, CTRL_Z, CTRL_A, CTRL_B, CTRL_X, CTRL_Y,
+        CTRL_START, CTRL_DPAD, CTRL_CSTICK
     )
 
     val CONTROL_LABELS = mapOf(
         CTRL_STICK to "Analógico",
         CTRL_L to "L (GC)",
         CTRL_R to "R (GD)",
+        CTRL_Z to "Botão Z",
         CTRL_A to "Botão A",
         CTRL_B to "Botão B",
         CTRL_X to "Botão X",
         CTRL_Y to "Botão Y",
-        CTRL_START to "START"
+        CTRL_START to "START",
+        CTRL_DPAD to "D-Pad",
+        CTRL_CSTICK to "C-Stick"
     )
 
     val GAMEPAD_SPECS = listOf(

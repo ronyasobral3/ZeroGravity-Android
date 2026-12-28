@@ -23,6 +23,7 @@ import android.provider.OpenableColumns
 import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -73,6 +74,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         private const val KEY_VBI_SKIP = "pref_vbi_skip"
         private const val KEY_GPU_TEX_DECODE = "pref_gpu_tex_decode"
         private const val KEY_ADPF_ENABLED = "pref_adpf_enabled"
+        private const val KEY_CONTROLLER_PROFILE = "pref_controller_profile"
+        private const val KEY_AUDIO_STRETCH = "pref_audio_stretch"
+        private const val KEY_AUDIO_VOLUME = "pref_audio_volume"
+        private const val KEY_AUDIO_LATENCY_MS = "pref_audio_latency_ms"
+        private const val KEY_STICK_DEADZONE_PCT = "pref_stick_deadzone_pct"
+        private const val KEY_HAPTIC_FEEDBACK = "pref_haptic_feedback"
+        private const val KEY_SHOW_TOUCH_Z = "pref_show_touch_z"
+        private const val KEY_SHOW_TOUCH_DPAD = "pref_show_touch_dpad"
+        private const val KEY_SHOW_TOUCH_CSTICK = "pref_show_touch_cstick"
 
         private const val BTN_A = 0
         private const val BTN_B = 1
@@ -178,6 +188,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var prefVbiSkip = true
     private var prefGpuTexDecode = false
     private var prefAdpfEnabled = true
+    private var prefControllerProfile = 1   // 0=GC pure, 1=GC+Wiimote, 2=Classic
+    private var prefAudioStretch = true
+    private var prefAudioVolume = 100
+    private var prefAudioLatencyMs = 60
+    private var prefStickDeadzonePct = 12
+    private var prefHapticFeedback = true
+    private var prefShowTouchZ = false
+    private var prefShowTouchDpad = false
+    private var prefShowTouchCstick = false
+    private var touchMainX = 0f
+    private var touchMainY = 0f
+    private var touchCX = 0f
+    private var touchCY = 0f
     private var adpfSession: PerformanceHintManager.Session? = null
 
     private external fun nativeInit(
@@ -193,7 +216,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         showFps: Boolean,
         cpuClockPct: Int,
         vbiSkip: Boolean,
-        gpuTexDecode: Boolean
+        gpuTexDecode: Boolean,
+        controllerProfile: Int,
+        audioStretch: Boolean,
+        audioVolume: Int,
+        audioLatencyMs: Int
     )
     private external fun nativeGetEmulationThreadIds(): IntArray
     private external fun nativeGetLatestFps(): Double
@@ -414,15 +441,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val gfxBackend = intent?.getStringExtra("gfx_backend") ?: prefGfxBackend
         val enableAudio = intent?.getBooleanExtra("enable_audio", true) ?: true
         nativeInit(userDir.absolutePath + "/", sysDir.absolutePath + "/", gfxBackend, enableAudio)
-        nativeApplySettings(
-            gfxBackend,
-            prefEfbScale,
-            prefAspectMode,
-            prefShowFps,
-            prefCpuClockPct,
-            prefVbiSkip,
-            prefGpuTexDecode
-        )
+        applyNativeSettingsNow(gfxBackend)
 
         selectedGameFile = findGameFile(gameDir)
         updateLauncherUI()
@@ -740,7 +759,52 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         prefVbiSkip = prefs.getBoolean(KEY_VBI_SKIP, true)
         prefGpuTexDecode = prefs.getBoolean(KEY_GPU_TEX_DECODE, false)
         prefAdpfEnabled = prefs.getBoolean(KEY_ADPF_ENABLED, true)
+        prefControllerProfile = prefs.getInt(KEY_CONTROLLER_PROFILE, 1).coerceIn(0, 2)
+        prefAudioStretch = prefs.getBoolean(KEY_AUDIO_STRETCH, true)
+        prefAudioVolume = prefs.getInt(KEY_AUDIO_VOLUME, 100).coerceIn(0, 100)
+        prefAudioLatencyMs = prefs.getInt(KEY_AUDIO_LATENCY_MS, 60).coerceIn(20, 120)
+        prefStickDeadzonePct = prefs.getInt(KEY_STICK_DEADZONE_PCT, 12).coerceIn(5, 30)
+        prefHapticFeedback = prefs.getBoolean(KEY_HAPTIC_FEEDBACK, true)
+        prefShowTouchZ = prefs.getBoolean(KEY_SHOW_TOUCH_Z, false)
+        prefShowTouchDpad = prefs.getBoolean(KEY_SHOW_TOUCH_DPAD, false)
+        prefShowTouchCstick = prefs.getBoolean(KEY_SHOW_TOUCH_CSTICK, false)
         reloadGamepadBindings()
+    }
+
+    private fun applyNativeSettingsNow(gfxOverride: String? = null) {
+        val effectiveGfx = gfxOverride ?: intent?.getStringExtra("gfx_backend") ?: prefGfxBackend
+        nativeApplySettings(
+            effectiveGfx,
+            prefEfbScale,
+            prefAspectMode,
+            prefShowFps,
+            prefCpuClockPct,
+            prefVbiSkip,
+            prefGpuTexDecode,
+            prefControllerProfile,
+            prefAudioStretch,
+            prefAudioVolume,
+            prefAudioLatencyMs
+        )
+    }
+
+    private fun applyExtraHudButtonsVisibility() {
+        touchControlViews[ControlLayoutManager.CTRL_Z]?.visibility =
+            if (prefShowTouchZ) View.VISIBLE else View.GONE
+        touchControlViews[ControlLayoutManager.CTRL_DPAD]?.visibility =
+            if (prefShowTouchDpad) View.VISIBLE else View.GONE
+        touchControlViews[ControlLayoutManager.CTRL_CSTICK]?.visibility =
+            if (prefShowTouchCstick) View.VISIBLE else View.GONE
+    }
+
+    private fun pushTouchSticks() {
+        nativeSetStick(touchMainX, touchMainY, touchCX, touchCY)
+    }
+
+    private fun triggerHaptic(view: View) {
+        if (prefHapticFeedback) {
+            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
     }
 
     private fun saveSettings() {
@@ -754,6 +818,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             .putBoolean(KEY_VBI_SKIP, prefVbiSkip)
             .putBoolean(KEY_GPU_TEX_DECODE, prefGpuTexDecode)
             .putBoolean(KEY_ADPF_ENABLED, prefAdpfEnabled)
+            .putInt(KEY_CONTROLLER_PROFILE, prefControllerProfile)
+            .putBoolean(KEY_AUDIO_STRETCH, prefAudioStretch)
+            .putInt(KEY_AUDIO_VOLUME, prefAudioVolume)
+            .putInt(KEY_AUDIO_LATENCY_MS, prefAudioLatencyMs)
+            .putInt(KEY_STICK_DEADZONE_PCT, prefStickDeadzonePct)
+            .putBoolean(KEY_HAPTIC_FEEDBACK, prefHapticFeedback)
+            .putBoolean(KEY_SHOW_TOUCH_Z, prefShowTouchZ)
+            .putBoolean(KEY_SHOW_TOUCH_DPAD, prefShowTouchDpad)
+            .putBoolean(KEY_SHOW_TOUCH_CSTICK, prefShowTouchCstick)
             .apply()
         if (::launcherHeaderBadge.isInitialized) {
             launcherHeaderBadge.text = formatHeaderBadge()
@@ -766,6 +839,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         if (::touchOverlay.isInitialized) {
             touchOverlay.alpha = prefOverlayOpacity / 100f
+            applyExtraHudButtonsVisibility()
         }
     }
 
@@ -869,7 +943,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             ctx, "Fechar",
             fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
             strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 18f, padVDp = 9f, textSizeSp = 12.5f
-        ) { backdrop.visibility = View.GONE }
+        ) {
+            applyNativeSettingsNow()
+            backdrop.visibility = View.GONE
+        }
 
         header.addView(hdrLeft, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(closeBtn)
@@ -1095,28 +1172,158 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             prefShowFps
         ) { prefShowFps = it }
 
-        // --- TAB 3: CONTROLES ---
+        // --- TAB 3: ÁUDIO ---
+        val panelAudio = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_CONTAINER, UiTheme.OUTLINE_VARIANT, 10f, 1f)
+            setPadding(UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 12f))
+            visibility = View.GONE
+        }
+
+        // Audio Stretching toggle (first row without top divider)
+        val stretchRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, UiTheme.dp(ctx, 4f), 0, UiTheme.dp(ctx, 12f))
+        }
+        val stretchInfo = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        stretchInfo.addView(TextView(ctx).apply {
+            text = "Audio Stretching"
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+        })
+        stretchInfo.addView(TextView(ctx).apply {
+            text = "Suaviza o som e evita estalos quando o FPS cai abaixo de 60."
+            textSize = 11.5f
+            setTextColor(UiTheme.ON_SURFACE_VARIANT)
+            setPadding(0, UiTheme.dp(ctx, 2f), UiTheme.dp(ctx, 12f), 0)
+        })
+        val stretchSw = UiTheme.makeSwitch(ctx, prefAudioStretch) {
+            prefAudioStretch = it
+            saveSettings()
+        }
+        stretchRow.addView(stretchInfo, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        stretchRow.addView(stretchSw)
+        panelAudio.addView(stretchRow)
+
+        fun addStepperRow(
+            parent: LinearLayout,
+            title: String,
+            desc: String,
+            getValueText: () -> String,
+            onMinus: () -> Unit,
+            onPlus: () -> Unit
+        ) {
+            parent.addView(UiTheme.divider(ctx))
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, UiTheme.dp(ctx, 12f), 0, UiTheme.dp(ctx, 12f))
+            }
+            val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            info.addView(TextView(ctx).apply {
+                text = title
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiTheme.ON_SURFACE)
+            })
+            info.addView(TextView(ctx).apply {
+                text = desc
+                textSize = 11.5f
+                setTextColor(UiTheme.ON_SURFACE_VARIANT)
+                setPadding(0, UiTheme.dp(ctx, 2f), UiTheme.dp(ctx, 12f), 0)
+            })
+            val stepper = UiTheme.makeStepper(ctx, getValueText, onMinus, onPlus)
+            row.addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(stepper)
+            parent.addView(row)
+        }
+
+        addStepperRow(
+            panelAudio,
+            "Volume do áudio",
+            "0% a 100% da saída Cubeb.",
+            getValueText = { "${prefAudioVolume}%" },
+            onMinus = {
+                prefAudioVolume = (prefAudioVolume - 10).coerceIn(0, 100)
+                saveSettings()
+            },
+            onPlus = {
+                prefAudioVolume = (prefAudioVolume + 10).coerceIn(0, 100)
+                saveSettings()
+            }
+        )
+        addStepperRow(
+            panelAudio,
+            "Latência do áudio",
+            "20 ms (menor atraso) a 120 ms (mais estabilidade em celulares simples).",
+            getValueText = { "${prefAudioLatencyMs} ms" },
+            onMinus = {
+                prefAudioLatencyMs = (prefAudioLatencyMs - 10).coerceIn(20, 120)
+                saveSettings()
+            },
+            onPlus = {
+                prefAudioLatencyMs = (prefAudioLatencyMs + 10).coerceIn(20, 120)
+                saveSettings()
+            }
+        )
+
+        // --- TAB 4: CONTROLES ---
         val panelControls = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
         }
 
-        // Opacidade card
-        val opCard = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        // Perfil de entrada card (GameCube puro / GC + Wiimote / Classic Controller)
+        val profileCard = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
             background = UiTheme.rounded(ctx, UiTheme.SURFACE_CONTAINER, UiTheme.OUTLINE_VARIANT, 10f, 1f)
             setPadding(UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 14f))
         }
-        val opInfo = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        opInfo.addView(TextView(ctx).apply {
-            text = "Opacidade na tela"
+        profileCard.addView(TextView(ctx).apply {
+            text = "Perfil de controle"
             textSize = 14.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(UiTheme.ON_SURFACE)
         })
+        profileCard.addView(TextView(ctx).apply {
+            text = "GameCube puro desliga o Wiimote 1 (prompts GC nativos); Classic usa extensão Classic Controller."
+            textSize = 11.5f
+            setTextColor(UiTheme.ON_SURFACE_VARIANT)
+            setPadding(0, UiTheme.dp(ctx, 3f), 0, UiTheme.dp(ctx, 10f))
+        })
+        val profileSeg = UiTheme.makeSegmented(
+            ctx,
+            listOf("GameCube" to 0, "GC + Wiimote" to 1, "Classic" to 2),
+            getSelected = { prefControllerProfile }
+        ) {
+            prefControllerProfile = it
+            saveSettings()
+        }
+        profileCard.addView(profileSeg)
+        panelControls.addView(profileCard)
+
+        // Opacidade + Deadzone + Vibração tátil card
+        val touchTuneCard = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_CONTAINER, UiTheme.OUTLINE_VARIANT, 10f, 1f)
+            setPadding(UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 10f))
+        }
+        val opRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, UiTheme.dp(ctx, 4f), 0, UiTheme.dp(ctx, 10f))
+        }
+        val opInfo = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         opInfo.addView(TextView(ctx).apply {
-            text = "35% a 100%"
+            text = "Opacidade na tela"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+        })
+        opInfo.addView(TextView(ctx).apply {
+            text = "Transparência dos controles virtuais (35% a 100%)."
             textSize = 11.5f
             setTextColor(UiTheme.ON_SURFACE_VARIANT)
             setPadding(0, UiTheme.dp(ctx, 2f), 0, 0)
@@ -1133,9 +1340,71 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 saveSettings()
             }
         )
-        opCard.addView(opInfo, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        opCard.addView(opStepper)
-        panelControls.addView(opCard)
+        opRow.addView(opInfo, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        opRow.addView(opStepper)
+        touchTuneCard.addView(opRow)
+
+        addStepperRow(
+            touchTuneCard,
+            "Zona morta (Deadzone)",
+            "Reduz drift no analógico de controles Bluetooth/USB (5%–30%).",
+            getValueText = { "${prefStickDeadzonePct}%" },
+            onMinus = {
+                prefStickDeadzonePct = (prefStickDeadzonePct - 2).coerceIn(5, 30)
+                saveSettings()
+            },
+            onPlus = {
+                prefStickDeadzonePct = (prefStickDeadzonePct + 2).coerceIn(5, 30)
+                saveSettings()
+            }
+        )
+        addToggleRow(
+            touchTuneCard,
+            "Vibração tátil nos botões",
+            "Retorno tátil curto ao tocar nos botões virtuais.",
+            prefHapticFeedback
+        ) { prefHapticFeedback = it }
+        panelControls.addView(
+            touchTuneCard,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = UiTheme.dp(ctx, 12f)
+            }
+        )
+
+        // Botões extras opcionais no HUD card
+        val extrasCard = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_CONTAINER, UiTheme.OUTLINE_VARIANT, 10f, 1f)
+            setPadding(UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 6f))
+        }
+        extrasCard.addView(TextView(ctx).apply {
+            text = "Botões extras na tela"
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+            setPadding(0, 0, 0, UiTheme.dp(ctx, 6f))
+        })
+        addToggleRow(
+            extrasCard, "Botão Z",
+            "Exibe o botão Z no HUD (editável no editor visual).",
+            prefShowTouchZ
+        ) { prefShowTouchZ = it }
+        addToggleRow(
+            extrasCard, "D-Pad dedicado",
+            "Adiciona cruz direcional própria (desvincula D-Pad do analógico).",
+            prefShowTouchDpad
+        ) { prefShowTouchDpad = it }
+        addToggleRow(
+            extrasCard, "C-Stick",
+            "Adiciona analógico secundário amarelo (câmera / manobras).",
+            prefShowTouchCstick
+        ) { prefShowTouchCstick = it }
+        panelControls.addView(
+            extrasCard,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = UiTheme.dp(ctx, 12f)
+            }
+        )
 
         // Action cards: Editar botões na tela & Remapear controle físico
         fun makeControlActionCard(
@@ -1200,6 +1469,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         rightContainer.addView(panelVideo)
         rightContainer.addView(panelPerf)
+        rightContainer.addView(panelAudio)
         rightContainer.addView(panelControls)
         rightScroll.addView(rightContainer)
 
@@ -1207,7 +1477,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val tabDefs = listOf(
             Triple("Vídeo", panelVideo, 0),
             Triple("Desempenho", panelPerf, 1),
-            Triple("Controles", panelControls, 2)
+            Triple("Áudio", panelAudio, 2),
+            Triple("Controles", panelControls, 3)
         )
         val tabViews = mutableListOf<TextView>()
         var activeTabIndex = 0
@@ -2201,19 +2472,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         gamepadRemapOverlay.visibility = View.GONE
         launcherScreen.visibility = View.GONE
         touchOverlay.alpha = prefOverlayOpacity / 100f
+        applyExtraHudButtonsVisibility()
         touchOverlay.visibility = if (touchVisible) View.VISIBLE else View.GONE
         inGameSettingsBtn.visibility = View.VISIBLE
         hideSystemUI()
-        val effectiveGfx = intent?.getStringExtra("gfx_backend") ?: prefGfxBackend
-        nativeApplySettings(
-            effectiveGfx,
-            prefEfbScale,
-            prefAspectMode,
-            prefShowFps,
-            prefCpuClockPct,
-            prefVbiSkip,
-            prefGpuTexDecode
-        )
+        applyNativeSettingsNow()
         telemetryHandler.removeCallbacks(telemetryRunnable)
         telemetryHandler.post(telemetryRunnable)
         Log.i(TAG, "Starting game from launcher: ${gameFile.absolutePath}")
@@ -2257,6 +2520,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 }
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                        triggerHaptic(v)
                         nativeSetButton(btnId, true)
                         v.alpha = 1.0f
                         true
@@ -2333,11 +2597,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             }
             stickX = dx
             stickY = dy
-            nativeSetStick(dx, dy, 0f, 0f)
-            nativeSetButton(BTN_DLEFT, dx < -0.5f)
-            nativeSetButton(BTN_DRIGHT, dx > 0.5f)
-            nativeSetButton(BTN_DUP, dy > 0.5f)
-            nativeSetButton(BTN_DDOWN, dy < -0.5f)
+            touchMainX = dx
+            touchMainY = dy
+            pushTouchSticks()
+            if (!prefShowTouchDpad) {
+                nativeSetButton(BTN_DLEFT, dx < -0.5f)
+                nativeSetButton(BTN_DRIGHT, dx > 0.5f)
+                nativeSetButton(BTN_DUP, dy > 0.5f)
+                nativeSetButton(BTN_DDOWN, dy < -0.5f)
+            }
             invalidate()
         }
 
@@ -2345,11 +2613,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             activePointerId = MotionEvent.INVALID_POINTER_ID
             stickX = 0f
             stickY = 0f
-            nativeSetStick(0f, 0f, 0f, 0f)
-            nativeSetButton(BTN_DLEFT, false)
-            nativeSetButton(BTN_DRIGHT, false)
-            nativeSetButton(BTN_DUP, false)
-            nativeSetButton(BTN_DDOWN, false)
+            touchMainX = 0f
+            touchMainY = 0f
+            pushTouchSticks()
+            if (!prefShowTouchDpad) {
+                nativeSetButton(BTN_DLEFT, false)
+                nativeSetButton(BTN_DRIGHT, false)
+                nativeSetButton(BTN_DUP, false)
+                nativeSetButton(BTN_DDOWN, false)
+            }
             invalidate()
         }
 
@@ -2382,6 +2654,229 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 }
                 MotionEvent.ACTION_POINTER_UP -> {
                     if (event.getPointerId(event.actionIndex) == activePointerId) resetStick()
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+    }
+
+    private inner class VirtualCStickView(context: Context) : View(context) {
+        private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x99252022.toInt()
+            style = Paint.Style.FILL
+        }
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xCCEAB308.toInt()
+            style = Paint.Style.STROKE
+            strokeWidth = 2f * resources.displayMetrics.density
+        }
+        private val selectedRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiTheme.SECONDARY
+            style = Paint.Style.STROKE
+            strokeWidth = 3f * resources.displayMetrics.density
+        }
+        private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xDDC89600.toInt()
+            style = Paint.Style.FILL
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF1A1400.toInt()
+            textSize = 13f * resources.displayMetrics.density
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+
+        private var activePointerId = MotionEvent.INVALID_POINTER_ID
+        private var stickX = 0f
+        private var stickY = 0f
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f
+            val outerR = (minOf(width, height) / 2f) - (5f * resources.displayMetrics.density)
+            val knobR = outerR * 0.42f
+            val maxMove = outerR - knobR * 0.6f
+
+            canvas.drawCircle(cx, cy, outerR, basePaint)
+            val useSelected = isEditingControls && selectedControlId == ControlLayoutManager.CTRL_CSTICK
+            canvas.drawCircle(cx, cy, outerR, if (useSelected) selectedRingPaint else ringPaint)
+            val kx = cx + stickX * maxMove
+            val ky = cy - stickY * maxMove
+            canvas.drawCircle(kx, ky, knobR, knobPaint)
+            canvas.drawText("C", kx, ky + (4.5f * resources.displayMetrics.density), textPaint)
+        }
+
+        private fun updateFromPointer(px: Float, py: Float) {
+            val cx = width / 2f
+            val cy = height / 2f
+            val outerR = (minOf(width, height) / 2f) - (5f * resources.displayMetrics.density)
+            val maxMove = outerR * 0.72f
+            var dx = (px - cx) / maxMove
+            var dy = -(py - cy) / maxMove
+            val mag = hypot(dx, dy)
+            if (mag > 1f) {
+                dx /= mag
+                dy /= mag
+            }
+            stickX = dx
+            stickY = dy
+            touchCX = dx
+            touchCY = dy
+            pushTouchSticks()
+            invalidate()
+        }
+
+        private fun resetStick() {
+            activePointerId = MotionEvent.INVALID_POINTER_ID
+            stickX = 0f
+            stickY = 0f
+            touchCX = 0f
+            touchCY = 0f
+            pushTouchSticks()
+            invalidate()
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (isEditingControls) {
+                return handleControlDrag(ControlLayoutManager.CTRL_CSTICK, this, event)
+            }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    activePointerId = event.getPointerId(0)
+                    updateFromPointer(event.getX(0), event.getY(0))
+                    return true
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (activePointerId == MotionEvent.INVALID_POINTER_ID) {
+                        val idx = event.actionIndex
+                        activePointerId = event.getPointerId(idx)
+                        updateFromPointer(event.getX(idx), event.getY(idx))
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val idx = event.findPointerIndex(activePointerId)
+                    if (idx >= 0) updateFromPointer(event.getX(idx), event.getY(idx))
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    resetStick()
+                    return true
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (event.getPointerId(event.actionIndex) == activePointerId) resetStick()
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+    }
+
+    private inner class VirtualDPadView(context: Context) : View(context) {
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xCC2E292B.toInt()
+            style = Paint.Style.FILL
+        }
+        private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xDD4F46E5.toInt()
+            style = Paint.Style.FILL
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiTheme.OUTLINE
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f * resources.displayMetrics.density
+        }
+        private val selectedStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiTheme.SECONDARY
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f * resources.displayMetrics.density
+        }
+        private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiTheme.ON_SURFACE
+            textSize = 11f * resources.displayMetrics.density
+            textAlign = Paint.Align.CENTER
+        }
+
+        private var activeMask = 0
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val armW = w / 3f
+            val armH = h / 3f
+            val r = 7f * resources.displayMetrics.density
+            val sp = if (isEditingControls && selectedControlId == ControlLayoutManager.CTRL_DPAD) {
+                selectedStrokePaint
+            } else {
+                strokePaint
+            }
+
+            // Vertical bar & Horizontal bar
+            canvas.drawRoundRect(armW, 2f, armW * 2f, h - 2f, r, r, fillPaint)
+            canvas.drawRoundRect(2f, armH, w - 2f, armH * 2f, r, r, fillPaint)
+
+            // Active directional highlights
+            if ((activeMask and 1) != 0) canvas.drawRoundRect(armW, 2f, armW * 2f, armH, r, r, activePaint)
+            if ((activeMask and 2) != 0) canvas.drawRoundRect(armW, armH * 2f, armW * 2f, h - 2f, r, r, activePaint)
+            if ((activeMask and 4) != 0) canvas.drawRoundRect(2f, armH, armW, armH * 2f, r, r, activePaint)
+            if ((activeMask and 8) != 0) canvas.drawRoundRect(armW * 2f, armH, w - 2f, armH * 2f, r, r, activePaint)
+
+            canvas.drawRoundRect(armW, 2f, armW * 2f, h - 2f, r, r, sp)
+            canvas.drawRoundRect(2f, armH, w - 2f, armH * 2f, r, r, sp)
+
+            val ty = 4f * resources.displayMetrics.density
+            canvas.drawText("▲", w / 2f, armH * 0.55f + ty, arrowPaint)
+            canvas.drawText("▼", w / 2f, armH * 2.5f + ty, arrowPaint)
+            canvas.drawText("◀", armW * 0.5f, h / 2f + ty, arrowPaint)
+            canvas.drawText("▶", armW * 2.5f, h / 2f + ty, arrowPaint)
+        }
+
+        private fun updateDir(px: Float, py: Float) {
+            val dx = (px - width / 2f) / (width / 2f)
+            val dy = (py - height / 2f) / (height / 2f)
+            var next = 0
+            if (hypot(dx, dy) > 0.22f) {
+                if (dy < -0.35f) next = next or 1
+                if (dy > 0.35f) next = next or 2
+                if (dx < -0.35f) next = next or 4
+                if (dx > 0.35f) next = next or 8
+            }
+            if (next != activeMask) {
+                if (next != 0) triggerHaptic(this)
+                activeMask = next
+                nativeSetButton(BTN_DUP, (next and 1) != 0)
+                nativeSetButton(BTN_DDOWN, (next and 2) != 0)
+                nativeSetButton(BTN_DLEFT, (next and 4) != 0)
+                nativeSetButton(BTN_DRIGHT, (next and 8) != 0)
+                invalidate()
+            }
+        }
+
+        private fun clearDir() {
+            if (activeMask != 0) {
+                activeMask = 0
+                nativeSetButton(BTN_DUP, false)
+                nativeSetButton(BTN_DDOWN, false)
+                nativeSetButton(BTN_DLEFT, false)
+                nativeSetButton(BTN_DRIGHT, false)
+                invalidate()
+            }
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (isEditingControls) {
+                return handleControlDrag(ControlLayoutManager.CTRL_DPAD, this, event)
+            }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    updateDir(event.x, event.y)
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    clearDir()
                     return true
                 }
             }
@@ -2470,8 +2965,27 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             ),
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 22
         )
+        addAt(
+            ControlLayoutManager.CTRL_Z,
+            makeTouchButton(
+                ControlLayoutManager.CTRL_Z, "Z", BTN_Z, 54, 34,
+                0xDD4338CA.toInt(), UiTheme.PRIMARY, 999f, mono = true, textSizeSp = 13f
+            ),
+            Gravity.TOP or Gravity.END, 122, 86
+        )
+        addAt(
+            ControlLayoutManager.CTRL_DPAD,
+            VirtualDPadView(ctx),
+            Gravity.BOTTOM or Gravity.START, 206, 26, 114, 114
+        )
+        addAt(
+            ControlLayoutManager.CTRL_CSTICK,
+            VirtualCStickView(ctx),
+            Gravity.BOTTOM or Gravity.END, 214, 24, 96, 96
+        )
 
         applySavedControlLayout()
+        applyExtraHudButtonsVisibility()
         return overlay
     }
 
@@ -2990,15 +3504,22 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK &&
             event.action == MotionEvent.ACTION_MOVE
         ) {
-            fun dz(v: Float): Float = if (abs(v) < 0.12f) 0f else v
+            val dzThresh = prefStickDeadzonePct / 100f
+            fun dz(v: Float): Float = if (abs(v) < dzThresh) 0f else v
             val lx = dz(event.getAxisValue(MotionEvent.AXIS_X))
             val ly = -dz(event.getAxisValue(MotionEvent.AXIS_Y))
             val rx = dz(event.getAxisValue(MotionEvent.AXIS_Z))
             val ry = -dz(event.getAxisValue(MotionEvent.AXIS_RZ))
             nativeSetStick(lx, ly, rx, ry)
 
-            val lt = event.getAxisValue(MotionEvent.AXIS_LTRIGGER)
-            val rt = event.getAxisValue(MotionEvent.AXIS_RTRIGGER)
+            val lt = maxOf(
+                event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+                event.getAxisValue(MotionEvent.AXIS_BRAKE)
+            )
+            val rt = maxOf(
+                event.getAxisValue(MotionEvent.AXIS_RTRIGGER),
+                event.getAxisValue(MotionEvent.AXIS_GAS)
+            )
             nativeSetTriggers(lt, rt)
 
             val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
@@ -3096,6 +3617,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         if (::settingsOverlay.isInitialized && settingsOverlay.visibility == View.VISIBLE) {
+            applyNativeSettingsNow()
             settingsOverlay.visibility = View.GONE
             return
         }
