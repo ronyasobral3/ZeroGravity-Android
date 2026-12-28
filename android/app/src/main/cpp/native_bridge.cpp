@@ -1,11 +1,18 @@
 #include <android/log.h>
 #include <android/native_window_jni.h>
+#include <dirent.h>
 #include <jni.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -43,6 +50,7 @@
 #include "UICommon/UICommon.h"
 #include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/Present.h"
+#include "VideoCommon/Statistics.h"
 #include "VideoCommon/VideoConfig.h"
 
 namespace
@@ -88,7 +96,87 @@ Common::Event g_dispatch_event;
 std::atomic<bool> g_initialized{false};
 std::atomic<bool> g_running{false};
 std::thread g_emu_host_thread;
+std::string g_user_dir;
 std::string g_gfx_backend = "Vulkan";
+std::atomic<int> g_batt_temp_deci_c{0};
+std::atomic<int> g_batt_pct{-1};
+std::atomic<int> g_thermal_status{-1};
+std::atomic<int> g_cpu_tid{0};
+std::atomic<double> g_latest_fps{60.0};
+
+std::vector<int> CollectEmulationThreadIds()
+{
+  std::vector<int> tids;
+  const int cpu_tid = g_cpu_tid.load(std::memory_order_relaxed);
+  if (cpu_tid > 0)
+    tids.push_back(cpu_tid);
+
+  DIR* dir = opendir("/proc/self/task");
+  if (dir)
+  {
+    while (struct dirent* ent = readdir(dir))
+    {
+      if (ent->d_name[0] < '0' || ent->d_name[0] > '9')
+        continue;
+      const int tid = std::atoi(ent->d_name);
+      if (tid <= 0)
+        continue;
+      char comm_path[128];
+      std::snprintf(comm_path, sizeof(comm_path), "/proc/self/task/%d/comm", tid);
+      std::FILE* fp = std::fopen(comm_path, "r");
+      if (!fp)
+        continue;
+      char comm[64] = {};
+      if (std::fgets(comm, sizeof(comm), fp))
+      {
+        if (std::strstr(comm, "CPU thread") || std::strstr(comm, "Video thread"))
+        {
+          if (std::find(tids.begin(), tids.end(), tid) == tids.end())
+            tids.push_back(tid);
+        }
+      }
+      std::fclose(fp);
+    }
+    closedir(dir);
+  }
+  return tids;
+}
+
+void ReadProcStatus(int& rss_mb, int& threads)
+{
+  rss_mb = 0;
+  threads = 0;
+  std::FILE* fp = std::fopen("/proc/self/status", "r");
+  if (!fp)
+    return;
+  char line[256];
+  while (std::fgets(line, sizeof(line), fp))
+  {
+    if (std::strncmp(line, "VmRSS:", 6) == 0)
+    {
+      long kb = 0;
+      if (std::sscanf(line + 6, "%ld", &kb) == 1)
+        rss_mb = static_cast<int>(kb / 1024);
+    }
+    else if (std::strncmp(line, "Threads:", 8) == 0)
+    {
+      int t = 0;
+      if (std::sscanf(line + 8, "%d", &t) == 1)
+        threads = t;
+    }
+  }
+  std::fclose(fp);
+}
+
+double GetProcessCpuSeconds()
+{
+  struct rusage ru{};
+  if (getrusage(RUSAGE_SELF, &ru) != 0)
+    return 0.0;
+  const double u = static_cast<double>(ru.ru_utime.tv_sec) + ru.ru_utime.tv_usec * 1e-6;
+  const double s = static_cast<double>(ru.ru_stime.tv_sec) + ru.ru_stime.tv_usec * 1e-6;
+  return u + s;
+}
 
 inline double BtnVal(ZGButton btn)
 {
@@ -235,6 +323,7 @@ Java_com_zerogravity_android_MainActivity_nativeInit(JNIEnv* env, jobject, jstri
     return;
 
   const std::string user_dir = JStringToStd(env, j_user_dir);
+  g_user_dir = user_dir;
   const std::string sys_dir = JStringToStd(env, j_sys_dir);
   const std::string requested_gfx = JStringToStd(env, j_gfx_backend);
   if (!requested_gfx.empty())
@@ -275,6 +364,10 @@ Java_com_zerogravity_android_MainActivity_nativeInit(JNIEnv* env, jobject, jstri
   Config::SetBaseOrCurrent(Config::GFX_HACK_SKIP_EFB_COPY_TO_RAM, true);
   Config::SetBaseOrCurrent(Config::GFX_HACK_SKIP_XFB_COPY_TO_RAM, true);
   Config::SetBaseOrCurrent(Config::GFX_HACK_IMMEDIATE_XFB, true);
+  Config::SetBaseOrCurrent(Config::GFX_FAST_DEPTH_CALC, true);
+  Config::SetBaseOrCurrent(Config::GFX_HACK_FAST_TEXTURE_SAMPLING, true);
+  Config::SetBaseOrCurrent(Config::GFX_HACK_EFB_EMULATE_FORMAT_CHANGES, false);
+  Config::SetBaseOrCurrent(Config::GFX_ENHANCE_ARBITRARY_MIPMAP_DETECTION, false);
   Config::SetBaseOrCurrent(Config::GetInfoForSIDevice(0),
                            SerialInterface::SIDevices::SIDEVICE_GC_CONTROLLER);
 
@@ -419,7 +512,10 @@ Java_com_zerogravity_android_MainActivity_nativeApplySettings(JNIEnv* env, jobje
                                                               jstring j_gfx_backend,
                                                               jint efb_scale,
                                                               jint aspect_mode,
-                                                              jboolean show_fps)
+                                                              jboolean show_fps,
+                                                              jint cpu_clock_pct,
+                                                              jboolean vbi_skip,
+                                                              jboolean gpu_tex_decode)
 {
   const std::string requested_gfx = JStringToStd(env, j_gfx_backend);
   if (requested_gfx == "Vulkan" || requested_gfx == "OGL")
@@ -428,6 +524,7 @@ Java_com_zerogravity_android_MainActivity_nativeApplySettings(JNIEnv* env, jobje
     g_gfx_backend = "Vulkan";
 
   const int clamped_scale = std::clamp(static_cast<int>(efb_scale), 1, 3);
+  const int clamped_clock = std::clamp(static_cast<int>(cpu_clock_pct), 50, 150);
 
   AspectMode aspect = AspectMode::ForceWide;
   bool widescreen = true;
@@ -461,10 +558,49 @@ Java_com_zerogravity_android_MainActivity_nativeApplySettings(JNIEnv* env, jobje
   Config::SetBaseOrCurrent(Config::GFX_ASPECT_RATIO, aspect);
   Config::SetBaseOrCurrent(Config::SYSCONF_WIDESCREEN, widescreen);
   Config::SetBaseOrCurrent(Config::GFX_SHOW_FPS, static_cast<bool>(show_fps));
+  Config::SetBaseOrCurrent(Config::MAIN_OVERCLOCK_ENABLE, clamped_clock != 100);
+  Config::SetBaseOrCurrent(Config::MAIN_OVERCLOCK, static_cast<float>(clamped_clock) / 100.0f);
+  Config::SetBaseOrCurrent(Config::GFX_HACK_VI_SKIP, static_cast<bool>(vbi_skip));
+  Config::SetBaseOrCurrent(Config::GFX_ENABLE_GPU_TEXTURE_DECODING, static_cast<bool>(gpu_tex_decode));
+  Config::SetBaseOrCurrent(Config::GFX_FAST_DEPTH_CALC, true);
+  Config::SetBaseOrCurrent(Config::GFX_HACK_FAST_TEXTURE_SAMPLING, true);
+  Config::SetBaseOrCurrent(Config::GFX_HACK_EFB_EMULATE_FORMAT_CHANGES, false);
+  Config::SetBaseOrCurrent(Config::GFX_ENHANCE_ARBITRARY_MIPMAP_DETECTION, false);
 
-  LOGI("nativeApplySettings: gfx=%s scale=%dx aspect=%d widescreen=%d show_fps=%d",
+  LOGI("nativeApplySettings: gfx=%s scale=%dx aspect=%d widescreen=%d show_fps=%d cpu_clock=%d%% vbi_skip=%d gpu_tex=%d",
        g_gfx_backend.c_str(), clamped_scale, static_cast<int>(aspect),
-       widescreen ? 1 : 0, show_fps ? 1 : 0);
+       widescreen ? 1 : 0, show_fps ? 1 : 0, clamped_clock,
+       vbi_skip ? 1 : 0, gpu_tex_decode ? 1 : 0);
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_zerogravity_android_MainActivity_nativeGetEmulationThreadIds(JNIEnv* env, jobject)
+{
+  const auto tids = CollectEmulationThreadIds();
+  jintArray arr = env->NewIntArray(static_cast<jsize>(tids.size()));
+  if (arr && !tids.empty())
+  {
+    env->SetIntArrayRegion(arr, 0, static_cast<jsize>(tids.size()),
+                           reinterpret_cast<const jint*>(tids.data()));
+  }
+  return arr;
+}
+
+JNIEXPORT jdouble JNICALL
+Java_com_zerogravity_android_MainActivity_nativeGetLatestFps(JNIEnv*, jobject)
+{
+  return g_latest_fps.load(std::memory_order_relaxed);
+}
+
+JNIEXPORT void JNICALL
+Java_com_zerogravity_android_MainActivity_nativeUpdateDeviceTelemetry(JNIEnv*, jobject,
+                                                                      jint batt_temp_deci_c,
+                                                                      jint batt_pct,
+                                                                      jint thermal_status)
+{
+  g_batt_temp_deci_c.store(static_cast<int>(batt_temp_deci_c), std::memory_order_relaxed);
+  g_batt_pct.store(static_cast<int>(batt_pct), std::memory_order_relaxed);
+  g_thermal_status.store(static_cast<int>(thermal_status), std::memory_order_relaxed);
 }
 
 JNIEXPORT void JNICALL
@@ -517,29 +653,142 @@ Java_com_zerogravity_android_MainActivity_nativeStartGame(JNIEnv* env, jobject, 
     while (Core::GetState(system) == Core::State::Starting && g_running.load())
       std::this_thread::sleep_for(std::chrono::milliseconds(25));
 
-    auto last_log = std::chrono::steady_clock::now();
+    g_cpu_tid.store(0, std::memory_order_relaxed);
+    Core::RunOnCPUThread(system, []() {
+      g_cpu_tid.store(static_cast<int>(syscall(SYS_gettid)), std::memory_order_relaxed);
+    });
+
+    // Open diagnostic CSV log in user/Logs/perf_diag_latest.csv
+    const std::string diag_path = g_user_dir + "Logs/perf_diag_latest.csv";
+    File::CreateFullPath(diag_path);
+    std::FILE* diag_fp = std::fopen(diag_path.c_str(), "w");
+    if (diag_fp)
+    {
+      std::time_t now_t = std::time(nullptr);
+      char tbuf[64] = {};
+      std::strftime(tbuf, sizeof(tbuf), "%Y-%m-%d %H:%M:%S", std::localtime(&now_t));
+      std::fprintf(diag_fp,
+                   "# session_start=%s gfx=%s scale=%dx aspect=%d widescreen=%d "
+                   "cpu_clock=%.0f%% oc_en=%d vbi_skip=%d gpu_tex=%d arb_mip=%d "
+                   "shader_mode=%d shader_threads=%d audio_lat=%d audio_buf=%d "
+                   "efb_access=%d defer_efb=%d skip_efb_ram=%d skip_xfb_ram=%d imm_xfb=%d\n",
+                   tbuf, g_gfx_backend.c_str(), Config::Get(Config::GFX_EFB_SCALE),
+                   static_cast<int>(Config::Get(Config::GFX_ASPECT_RATIO)),
+                   Config::Get(Config::SYSCONF_WIDESCREEN) ? 1 : 0,
+                   Config::Get(Config::MAIN_OVERCLOCK) * 100.0f,
+                   Config::Get(Config::MAIN_OVERCLOCK_ENABLE) ? 1 : 0,
+                   Config::Get(Config::GFX_HACK_VI_SKIP) ? 1 : 0,
+                   Config::Get(Config::GFX_ENABLE_GPU_TEXTURE_DECODING) ? 1 : 0,
+                   Config::Get(Config::GFX_ENHANCE_ARBITRARY_MIPMAP_DETECTION) ? 1 : 0,
+                   static_cast<int>(Config::Get(Config::GFX_SHADER_COMPILATION_MODE)),
+                   Config::Get(Config::GFX_SHADER_COMPILER_THREADS),
+                   Config::Get(Config::MAIN_AUDIO_LATENCY),
+                   Config::Get(Config::MAIN_AUDIO_BUFFER_SIZE),
+                   Config::Get(Config::GFX_HACK_EFB_ACCESS_ENABLE) ? 1 : 0,
+                   Config::Get(Config::GFX_HACK_DEFER_EFB_COPIES) ? 1 : 0,
+                   Config::Get(Config::GFX_HACK_SKIP_EFB_COPY_TO_RAM) ? 1 : 0,
+                   Config::Get(Config::GFX_HACK_SKIP_XFB_COPY_TO_RAM) ? 1 : 0,
+                   Config::Get(Config::GFX_HACK_IMMEDIATE_XFB) ? 1 : 0);
+      std::fprintf(diag_fp,
+                   "elapsed_s,state,core,fps,vps,speed_pct,max_speed_pct,"
+                   "efb_w,efb_h,draw_calls,prims,shader_chg,d_ps,d_vs,ps_total,vs_total,"
+                   "d_tex_up,tex_alive,efb_peeks,rss_mb,threads,cpu_pct,"
+                   "batt_c,batt_pct,thermal,pc\n");
+      std::fflush(diag_fp);
+      LOGI("Diagnostic CSV log started: %s", diag_path.c_str());
+    }
+    else
+    {
+      LOGW("Could not open diagnostic CSV log: %s", diag_path.c_str());
+    }
+
+    const auto session_start = std::chrono::steady_clock::now();
+    auto last_sample = session_start;
+    double prev_cpu_s = GetProcessCpuSeconds();
+    int prev_ps = g_stats.num_pixel_shaders_created;
+    int prev_vs = g_stats.num_vertex_shaders_created;
+    int prev_tex_up = g_stats.num_textures_uploaded;
+    int sample_count = 0;
+
     while (g_running.load() && Core::IsRunning(system))
     {
       g_dispatch_event.WaitFor(std::chrono::milliseconds(100));
       Core::HostDispatchJobs(system);
 
       const auto now = std::chrono::steady_clock::now();
-      if (std::chrono::duration_cast<std::chrono::seconds>(now - last_log).count() >= 2)
+      const double dt_s = std::chrono::duration<double>(now - last_sample).count();
+      if (dt_s >= 1.0)
       {
-        last_log = now;
+        last_sample = now;
+        ++sample_count;
+        const double elapsed_s = std::chrono::duration<double>(now - session_start).count();
+        const int core_state = static_cast<int>(Core::GetState(system));
         const auto& ppc = system.GetPowerPC().GetPPCState();
         const u64 ticks = system.GetCoreTiming().GetTicks();
         const auto* jit_core = system.GetJitInterface().GetCore();
         const char* core_name = jit_core ? jit_core->GetName() : "none";
         const auto& perf = system.GetPerfMetrics();
         const double fps = perf.GetFPS();
+        g_latest_fps.store(fps, std::memory_order_relaxed);
         const double vps = perf.GetVPS();
         const double speed_pct = perf.GetSpeed() * 100.0;
         const double max_speed_pct = perf.GetMaxSpeed() * 100.0;
-        LOGI("[perf] core=%s fps=%.1f vps=%.1f speed=%.0f%% max=%.0f%% pc=0x%08X ticks=%llu",
-             core_name, fps, vps, speed_pct, max_speed_pct, ppc.pc,
-             static_cast<unsigned long long>(ticks));
+        const u32 efb_w = perf.GetEFBWidth();
+        const u32 efb_h = perf.GetEFBHeight();
+
+        const int ps_now = g_stats.num_pixel_shaders_created;
+        const int vs_now = g_stats.num_vertex_shaders_created;
+        const int tex_up_now = g_stats.num_textures_uploaded;
+        const int d_ps = ps_now - prev_ps;
+        const int d_vs = vs_now - prev_vs;
+        const int d_tex_up = tex_up_now - prev_tex_up;
+        prev_ps = ps_now;
+        prev_vs = vs_now;
+        prev_tex_up = tex_up_now;
+
+        const int draw_calls = g_stats.this_frame.num_draw_calls;
+        const int prims = g_stats.this_frame.num_prims;
+        const int shader_chg = g_stats.this_frame.num_shader_changes;
+        const int tex_alive = g_stats.num_textures_alive;
+        const int efb_peeks = g_stats.this_frame.num_efb_peeks;
+
+        int rss_mb = 0;
+        int threads = 0;
+        ReadProcStatus(rss_mb, threads);
+        const double cur_cpu_s = GetProcessCpuSeconds();
+        const double cpu_pct = (dt_s > 0.0) ? ((cur_cpu_s - prev_cpu_s) / dt_s) * 100.0 : 0.0;
+        prev_cpu_s = cur_cpu_s;
+
+        const double batt_c = g_batt_temp_deci_c.load(std::memory_order_relaxed) / 10.0;
+        const int batt_pct = g_batt_pct.load(std::memory_order_relaxed);
+        const int thermal = g_thermal_status.load(std::memory_order_relaxed);
+
+        if (diag_fp)
+        {
+          std::fprintf(diag_fp,
+                       "%.1f,%d,%s,%.1f,%.1f,%.0f,%.0f,%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.0f,%.1f,%d,%d,0x%08X\n",
+                       elapsed_s, core_state, core_name, fps, vps, speed_pct, max_speed_pct,
+                       efb_w, efb_h, draw_calls, prims, shader_chg, d_ps, d_vs, ps_now, vs_now,
+                       d_tex_up, tex_alive, efb_peeks, rss_mb, threads, cpu_pct,
+                       batt_c, batt_pct, thermal, ppc.pc);
+          if ((sample_count % 5) == 0)
+            std::fflush(diag_fp);
+        }
+
+        if ((sample_count % 2) == 0)
+        {
+          LOGI("[perf] core=%s fps=%.1f vps=%.1f speed=%.0f%% max=%.0f%% d_ps=%d d_vs=%d rss=%dMB cpu=%.0f%% batt=%.1fC pc=0x%08X ticks=%llu",
+               core_name, fps, vps, speed_pct, max_speed_pct, d_ps, d_vs, rss_mb, cpu_pct, batt_c,
+               ppc.pc, static_cast<unsigned long long>(ticks));
+        }
       }
+    }
+
+    if (diag_fp)
+    {
+      std::fflush(diag_fp);
+      std::fclose(diag_fp);
+      LOGI("Diagnostic CSV log closed (%d samples): %s", sample_count, diag_path.c_str());
     }
 
     LOGI("Stopping core...");

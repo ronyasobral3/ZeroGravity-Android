@@ -3,14 +3,20 @@ package com.zerogravity.android
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.PerformanceHintManager
+import android.os.PowerManager
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Log
@@ -59,6 +65,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         private const val KEY_ASPECT_MODE = "pref_aspect_mode"
         private const val KEY_SHOW_FPS = "pref_show_fps"
         private const val KEY_OVERLAY_OPACITY = "pref_overlay_opacity"
+        private const val KEY_CPU_CLOCK_PCT = "pref_cpu_clock_pct"
+        private const val KEY_VBI_SKIP = "pref_vbi_skip"
+        private const val KEY_GPU_TEX_DECODE = "pref_gpu_tex_decode"
+        private const val KEY_ADPF_ENABLED = "pref_adpf_enabled"
 
         private const val BTN_A = 0
         private const val BTN_B = 1
@@ -126,6 +136,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var prefAspectMode = 1
     private var prefShowFps = true
     private var prefOverlayOpacity = 85
+    private var prefCpuClockPct = 100
+    private var prefVbiSkip = true
+    private var prefGpuTexDecode = false
+    private var prefAdpfEnabled = true
+    private var adpfSession: PerformanceHintManager.Session? = null
 
     private external fun nativeInit(
         userDir: String,
@@ -137,8 +152,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         gfxBackend: String,
         efbScale: Int,
         aspectMode: Int,
-        showFps: Boolean
+        showFps: Boolean,
+        cpuClockPct: Int,
+        vbiSkip: Boolean,
+        gpuTexDecode: Boolean
     )
+    private external fun nativeGetEmulationThreadIds(): IntArray
+    private external fun nativeGetLatestFps(): Double
     private external fun nativeSetSurface(surface: Surface?, width: Int, height: Int)
     private external fun nativeStartGame(gamePath: String)
     private external fun nativeStopGame()
@@ -149,6 +169,81 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeSetButton(buttonId: Int, pressed: Boolean)
     private external fun nativeSetStick(mainX: Float, mainY: Float, cX: Float, cY: Float)
     private external fun nativeSetTriggers(l: Float, r: Float)
+    private external fun nativeUpdateDeviceTelemetry(battTempDeciC: Int, battPct: Int, thermalStatus: Int)
+
+    private val telemetryHandler = Handler(Looper.getMainLooper())
+    private val telemetryRunnable = object : Runnable {
+        override fun run() {
+            pushDeviceTelemetry()
+            updateAdpfHint()
+            if (gameStarted && !isStopping) {
+                telemetryHandler.postDelayed(this, 2000L)
+            }
+        }
+    }
+
+    private fun startAdpfIfSupported() {
+        if (!prefAdpfEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (adpfSession != null) return
+        try {
+            val tids = nativeGetEmulationThreadIds()
+            if (tids.isEmpty()) return
+            val mgr = getSystemService(PerformanceHintManager::class.java) ?: return
+            val session = mgr.createHintSession(tids, 16_666_667L)
+            if (session != null) {
+                adpfSession = session
+                Log.i(TAG, "ADPF PerformanceHintSession active for tids=${tids.joinToString(",")}")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "ADPF init skipped: ${e.message}")
+        }
+    }
+
+    private fun updateAdpfHint() {
+        if (!prefAdpfEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (adpfSession == null) {
+            startAdpfIfSupported()
+        }
+        val session = adpfSession ?: return
+        try {
+            val fps = nativeGetLatestFps()
+            val actualNs = if (fps in 5.0..59.0) {
+                (1_000_000_000.0 / fps).toLong().coerceIn(16_666_667L, 50_000_000L)
+            } else {
+                16_666_667L
+            }
+            session.reportActualWorkDuration(actualNs)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun stopAdpfSession() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                adpfSession?.close()
+            } catch (_: Exception) {
+            }
+        }
+        adpfSession = null
+    }
+
+    private fun pushDeviceTelemetry() {
+        try {
+            val battIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val tempDeciC = battIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+            val level = battIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = battIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+            val pct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
+            val pm = getSystemService(POWER_SERVICE) as? PowerManager
+            val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pm != null) {
+                pm.currentThermalStatus
+            } else {
+                -1
+            }
+            nativeUpdateDeviceTelemetry(tempDeciC, pct, thermal)
+        } catch (_: Exception) {
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -278,7 +373,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val gfxBackend = intent?.getStringExtra("gfx_backend") ?: prefGfxBackend
         val enableAudio = intent?.getBooleanExtra("enable_audio", true) ?: true
         nativeInit(userDir.absolutePath + "/", sysDir.absolutePath + "/", gfxBackend, enableAudio)
-        nativeApplySettings(gfxBackend, prefEfbScale, prefAspectMode, prefShowFps)
+        nativeApplySettings(
+            gfxBackend,
+            prefEfbScale,
+            prefAspectMode,
+            prefShowFps,
+            prefCpuClockPct,
+            prefVbiSkip,
+            prefGpuTexDecode
+        )
 
         selectedGameFile = findGameFile(gameDir)
         updateLauncherUI()
@@ -499,6 +602,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         prefAspectMode = prefs.getInt(KEY_ASPECT_MODE, 1).coerceIn(0, 3)
         prefShowFps = prefs.getBoolean(KEY_SHOW_FPS, true)
         prefOverlayOpacity = prefs.getInt(KEY_OVERLAY_OPACITY, 85).coerceIn(35, 100)
+        prefCpuClockPct = prefs.getInt(KEY_CPU_CLOCK_PCT, 100).coerceIn(60, 100)
+        prefVbiSkip = prefs.getBoolean(KEY_VBI_SKIP, true)
+        prefGpuTexDecode = prefs.getBoolean(KEY_GPU_TEX_DECODE, false)
+        prefAdpfEnabled = prefs.getBoolean(KEY_ADPF_ENABLED, true)
         reloadGamepadBindings()
     }
 
@@ -522,6 +629,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             .putInt(KEY_ASPECT_MODE, prefAspectMode)
             .putBoolean(KEY_SHOW_FPS, prefShowFps)
             .putInt(KEY_OVERLAY_OPACITY, prefOverlayOpacity)
+            .putInt(KEY_CPU_CLOCK_PCT, prefCpuClockPct)
+            .putBoolean(KEY_VBI_SKIP, prefVbiSkip)
+            .putBoolean(KEY_GPU_TEX_DECODE, prefGpuTexDecode)
+            .putBoolean(KEY_ADPF_ENABLED, prefAdpfEnabled)
             .apply()
         if (::subtitleText.isInitialized) {
             subtitleText.text = formatSubtitle()
@@ -540,7 +651,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             3 -> "Tela Cheia"
             else -> "16:9"
         }
-        return "Android ARM64  •  JITARM64 + $backendLabel (${prefEfbScale}x, $aspectLabel)"
+        val clockPart = if (prefCpuClockPct != 100) ", CPU ${prefCpuClockPct}%" else ""
+        return "Android ARM64  •  JITARM64 + $backendLabel (${prefEfbScale}x, $aspectLabel$clockPart)"
     }
 
     private fun <T> buildOptionRow(
@@ -678,6 +790,40 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 onSelect = { prefAspectMode = it }
             )
         )
+        content.addView(
+            buildOptionRow(
+                label = "Clock da CPU emulada",
+                options = listOf("60%" to 60, "70%" to 70, "80%" to 80, "100%" to 100),
+                getSelected = { prefCpuClockPct },
+                onSelect = { prefCpuClockPct = it }
+            )
+        )
+        content.addView(
+            buildOptionRow(
+                label = "VBI Skip (menos engasgos de áudio)",
+                options = listOf("Ligado" to true, "Desligado" to false),
+                getSelected = { prefVbiSkip },
+                onSelect = { prefVbiSkip = it }
+            )
+        )
+        content.addView(
+            buildOptionRow(
+                label = "Decodificação de texturas na GPU",
+                options = listOf("Ligado" to true, "Desligado" to false),
+                getSelected = { prefGpuTexDecode },
+                onSelect = { prefGpuTexDecode = it }
+            )
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            content.addView(
+                buildOptionRow(
+                    label = "Modo desempenho Android (ADPF)",
+                    options = listOf("Ligado" to true, "Desligado" to false),
+                    getSelected = { prefAdpfEnabled },
+                    onSelect = { prefAdpfEnabled = it }
+                )
+            )
+        }
         content.addView(
             buildOptionRow(
                 label = "Contador de FPS na tela",
@@ -1039,6 +1185,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun exitGameToLauncher(openSettings: Boolean) {
         if (!gameStarted || isStopping) return
         isStopping = true
+        telemetryHandler.removeCallbacks(telemetryRunnable)
+        stopAdpfSession()
         inGameMenuOverlay.visibility = View.GONE
         touchOverlay.visibility = View.GONE
         inGameSettingsBtn.visibility = View.GONE
@@ -1428,7 +1576,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         inGameSettingsBtn.visibility = View.VISIBLE
         hideSystemUI()
         val effectiveGfx = intent?.getStringExtra("gfx_backend") ?: prefGfxBackend
-        nativeApplySettings(effectiveGfx, prefEfbScale, prefAspectMode, prefShowFps)
+        nativeApplySettings(
+            effectiveGfx,
+            prefEfbScale,
+            prefAspectMode,
+            prefShowFps,
+            prefCpuClockPct,
+            prefVbiSkip,
+            prefGpuTexDecode
+        )
+        telemetryHandler.removeCallbacks(telemetryRunnable)
+        telemetryHandler.post(telemetryRunnable)
         Log.i(TAG, "Starting game from launcher: ${gameFile.absolutePath}")
         nativeStartGame(gameFile.absolutePath)
     }
@@ -2161,6 +2319,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         Log.i(TAG, "onDestroy")
+        telemetryHandler.removeCallbacks(telemetryRunnable)
+        stopAdpfSession()
         nativeStopGame()
         super.onDestroy()
     }

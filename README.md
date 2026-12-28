@@ -12,17 +12,18 @@ Launcher / frontend experimental dedicado para **Android ARM64** (`arm64-v8a`, A
 
 Baixe o APK mais recente na página de Releases:
 
-- **Pre-release atual:** [`v0.3.0`](https://github.com/ronyasobral3/ZeroGravity-Android/releases/tag/v0.3.0) (`ZeroGravity-Android-v0.3.0-arm64-v8a.apk`)
-- **SHA-256:** `B6CC7F18E29A35D4919D6F4A25FF8E5594EC58A681626592963E0F83AB038D9D`
+- **Pre-release atual:** [`v0.4.0`](https://github.com/ronyasobral3/ZeroGravity-Android/releases/tag/v0.4.0) (`ZeroGravity-Android-v0.4.0-arm64-v8a.apk`)
+- **SHA-256:** `6186C9479BF7038F0DE3979D2EE0F06470D6E533F366E02D5D79CCF8E9EEFD90`
 
 ## Status atual
 
 - **Dispositivo testado:** `23117RA68G` (`MT6789` / Mali-G57 MC2, Android 16, `2400x1080`)
-- **Desempenho em corrida (`JITARM64` + `Vulkan`):** **60 FPS de média / 59 FPS de mínimo** estáveis (`100% de velocidade`, escala interna `1x`)
+- **Desempenho em corrida (`JITARM64` + `Vulkan`, escala `1x`, `VBI Skip` + `ADPF`):** **58,7 FPS de média / 59,9 FPS de mediana**, **VPS médio 59,9 (mín. 58,8)** e **98%–100% de velocidade** (0% do tempo abaixo de 95% em sessão monitorada de 4,3 min; RAM estável em ~1,13 GB e bateria em 35–37 °C)
 - **Comparativo medido no mesmo aparelho (`StaticRecomp` ARM64 `-O2`):** **~17,7 FPS de média / 15,4 FPS de mínimo** (`26%–35% de velocidade`, inviável para jogar — e `26/19 FPS` no PC contra `60/60 FPS` no `JIT64`)
 - **Recursos funcionando:**
-  - Vídeo **Vulkan** ou **OpenGL ES** selecionável, com `AsynchronousSkipRendering` (2 threads) e `GFX_SHADER_CACHE`
-  - **Tela de Configurações** no launcher: backend gráfico (`Vulkan` / `OpenGL ES`), resolução interna (`1x`, `2x`, `3x`), proporção da tela (`16:9`, `Auto`, `4:3`, `Esticar`), contador de FPS e opacidade dos botões na tela
+  - Vídeo **Vulkan** ou **OpenGL ES** selecionável, com `AsynchronousSkipRendering` (2 threads), `GFX_SHADER_CACHE`, `Fast Depth Calc` e `Fast Texture Sampling`
+  - **Tela de Configurações** no launcher: backend gráfico (`Vulkan` / `OpenGL ES`), resolução interna (`1x`, `2x`, `3x`), proporção da tela (`16:9`, `Auto`, `4:3`, `Esticar`), **clock da CPU emulada** (`60%`, `70%`, `80%`, `100%`), **VBI Skip** (reduz engasgos de áudio), **decodificação de texturas na GPU**, **modo desempenho Android (ADPF)**, contador de FPS e opacidade dos botões na tela
+  - **Reconhecimento como jogo no Android (`appCategory="game"`):** integração automática com o **Modo Jogo / Game Turbo** do sistema (perfil de desempenho e bloqueio de notificações flutuantes durante a partida)
   - **Menu rápido in-game** (pelo ícone de engrenagem no canto superior direito ou botão Voltar do Android): pausar/continuar, **Save States (Slots 1 a 3)**, mostrar/ocultar controles, editar layout dos botões e voltar ao launcher ou às configurações
   - **Backup e restauração de saves (`.zip`)** direto pela tela inicial (`EXPORTAR SAVE` / `IMPORTAR SAVE`)
   - **Customização de controles:** editor visual de posição e tamanho dos botões na tela (arrastar e redimensionar) e **remapeamento de controles físicos** (Bluetooth/USB) com ocultação automática dos controles virtuais ao usar o gamepad
@@ -30,7 +31,7 @@ Baixe o APK mais recente na página de Releases:
   - Controles na tela com **analógico virtual circular** (espelhado para o D-Pad nos menus) e botões `A/B/X/Y`, `START`, `L (GC)`, `R (GD)`
   - Saves persistentes na pasta privada do app e pausa/retorno (`onPause` / `onResume`)
   - Tela inicial com seletor de arquivo e gravação do caminho selecionado (evita copiar novamente o mesmo arquivo)
-  - Log de desempenho `[perf]` no `logcat` (FPS, VPS, velocidade em % e folga máxima a cada 2 s)
+  - Diagnóstico contínuo de desempenho (1 amostra/s em `user/Logs/perf_diag_latest.csv` e resumo `[perf]` no `logcat`)
 
 ## Como instalar e usar no Android
 
@@ -43,7 +44,7 @@ Baixe o APK mais recente na página de Releases:
 
 ## Problemas conhecidos
 
-- **Engasgos pontuais de áudio:** em GPUs Mali, alguns efeitos novos podem causar microengasgos na primeira passagem enquanto o shader é compilado. Nas execuções seguintes, o `GFX_SHADER_CACHE` reduz significativamente o problema.
+- **Engasgos pontuais de áudio e notificações:** em GPUs Mali, efeitos novos podem causar microengasgos na primeira passagem enquanto o shader é compilado (reduzidos nas execuções seguintes pelo `GFX_SHADER_CACHE` e pelo `VBI Skip`). Notificações flutuantes (*heads-up*) com desfoque do sistema podem causar queda momentânea de FPS durante a exibição do banner — recomenda-se ativar o bloqueio de notificações no **Modo Jogo / Game Turbo** do aparelho.
 - **Arquitetura suportada:** apenas `arm64-v8a` (64 bits). Não há suporte a 32 bits.
 
 ## Estrutura do repositório
