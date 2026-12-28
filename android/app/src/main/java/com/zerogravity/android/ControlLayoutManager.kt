@@ -17,6 +17,9 @@ data class GamepadBindingSpec(
 
 object ControlLayoutManager {
 
+    private const val KEY_LAYOUT_VERSION = "ctrl_layout_version"
+    private const val CURRENT_LAYOUT_VERSION = 2
+
     const val CTRL_STICK = "stick"
     const val CTRL_L = "l"
     const val CTRL_R = "r"
@@ -34,18 +37,18 @@ object ControlLayoutManager {
         CTRL_STICK to "Analógico",
         CTRL_L to "L (GC)",
         CTRL_R to "R (GD)",
-        CTRL_A to "A",
-        CTRL_B to "B",
-        CTRL_X to "X",
-        CTRL_Y to "Y",
+        CTRL_A to "Botão A",
+        CTRL_B to "Botão B",
+        CTRL_X to "Botão X",
+        CTRL_Y to "Botão Y",
         CTRL_START to "START"
     )
 
     val GAMEPAD_SPECS = listOf(
-        GamepadBindingSpec(0, "A", KeyEvent.KEYCODE_BUTTON_A),
-        GamepadBindingSpec(1, "B", KeyEvent.KEYCODE_BUTTON_B),
-        GamepadBindingSpec(2, "X", KeyEvent.KEYCODE_BUTTON_X),
-        GamepadBindingSpec(3, "Y", KeyEvent.KEYCODE_BUTTON_Y),
+        GamepadBindingSpec(0, "Botão A", KeyEvent.KEYCODE_BUTTON_A),
+        GamepadBindingSpec(1, "Botão B", KeyEvent.KEYCODE_BUTTON_B),
+        GamepadBindingSpec(2, "Botão X", KeyEvent.KEYCODE_BUTTON_X),
+        GamepadBindingSpec(3, "Botão Y", KeyEvent.KEYCODE_BUTTON_Y),
         GamepadBindingSpec(6, "L (GC)", KeyEvent.KEYCODE_BUTTON_L1),
         GamepadBindingSpec(7, "R (GD)", KeyEvent.KEYCODE_BUTTON_R1),
         GamepadBindingSpec(5, "START", KeyEvent.KEYCODE_BUTTON_START),
@@ -55,6 +58,13 @@ object ControlLayoutManager {
         GamepadBindingSpec(10, "D-Pad Esquerda", KeyEvent.KEYCODE_DPAD_LEFT),
         GamepadBindingSpec(11, "D-Pad Direita", KeyEvent.KEYCODE_DPAD_RIGHT)
     )
+
+    fun migrateLayoutIfNeeded(prefs: SharedPreferences) {
+        if (prefs.getInt(KEY_LAYOUT_VERSION, 1) < CURRENT_LAYOUT_VERSION) {
+            resetAllTransforms(prefs)
+            prefs.edit().putInt(KEY_LAYOUT_VERSION, CURRENT_LAYOUT_VERSION).apply()
+        }
+    }
 
     fun loadTransform(prefs: SharedPreferences, id: String): ControlTransform {
         val dx = prefs.getFloat("ctrl_${id}_dx", 0f)

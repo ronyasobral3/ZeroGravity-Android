@@ -3,9 +3,9 @@
 - Commit do SR-Source: 2255352843855fbf41644bbd3f01aa1be92c2ee3 (branch `android-mvp`)
 - Máquina (CPU, GPU, RAM): a preencher
 - Celular (modelo, chip, Android): 23117RA68G (emerald_global), MT6789 (mt6789), Android 16 (`arm64-v8a`)
-- Tarefa atual: `v0.4.0` em validação local no aparelho (otimizações configuráveis: `VBI Skip`, `Clock da CPU emulada`, `Decodificação de texturas na GPU`, `ADPF`, `appCategory="game"` e gravador diagnóstico `perf_diag_latest.csv`)
+- Tarefa atual: `v0.5.0` pronta (redesenho completo de UI/UX em **Electric Indigo & Carbon**, 3 slots de Save State com prévia `PixelCopy`, editor com grade/snap e migração automática de layout); plano de evolução (`v0.6.0`–`v0.9.0+`) aprovado
 - Bloqueio atual: nenhum
-- Próximo passo: Teste final da `v0.4.0` no aparelho pelo usuário, seguido de commit/push e publicação da release `v0.4.0` assinada no GitHub
+- Próximo passo: Commit/push e publicação da release `v0.5.0`, seguido da Fase 1 (`v0.6.0`: perfis de controle GameCube/Wiimote/Classic, Audio Stretching, gatilhos `AXIS_BRAKE`/`AXIS_GAS`, deadzone e Memory Card GCI)
 
 ## Tarefas
 | ID | Status | Log | Observações |
@@ -43,3 +43,9 @@
 - 2026-12-27: Removidas menções a marcas, nomes de código e siglas do jogo original nos arquivos versionados.
 - 2026-12-27: **Decisão Seção 7 (MVP → Etapa 1):** priorizar **`JitArm64`** na Etapa 1, pois `StaticRecomp` atingiu 26/19 FPS no PC (`release` `-O2`) contra 60/60 FPS do `JIT64`.
 - 2026-12-27: **Decisão pós-teste `StaticRecomp` no celular:** após confirmar `17,7 / 15,4 FPS` (`~30% speed`) no `StaticRecomp` ARM64 `-O2` diretamente no `23117RA68G` contra `60 / 59 FPS` no `JITARM64`, manter o foco em `JITARM64` e renomear projeto, app, pacote (`com.zerogravity.android`) e documentação para **`ZeroGravity-Android`** para deixar explícito que não se trata de recompilação estática.
+
+## Tarefas futuras (Roadmap aprovado)
+- **Fase 1 (`v0.6.0`):** Perfis de entrada configuráveis (GameCube puro com Wiimote 1 desligado vs. GameCube + Wiimote auxiliar / Classic Controller), *Audio Stretching* + volume/latência, suporte a `AXIS_BRAKE`/`AXIS_GAS` + *deadzone* + vibração tátil, botões opcionais no HUD (`Z`, `D-Pad`, `C-Stick`) e Memory Card GC (`GCI Folder`).
+- **Fase 2 (`v0.7.0`):** Perfis de precisão gráfica (`Desempenho` / `Equilibrado` / `Precisão`), seleção de modo de shaders / anisotrópico / widescreen hack, Fast-Forward e Reset no Menu Rápido, overlay de telemetria nativo + interruptor do log CSV, e tratamento de erros `Host_Error()` via JNI + Vulkan `required="false"`.
+- **Fase 3 (`v0.8.0`):** Biblioteca de pasta de jogos + lista de recentes com metadados via `DiscIO`, abertura sem cópia via `ParcelFileDescriptor` (SAF) e configurações por jogo.
+- **Fase 4 (`v0.9.0+`):** Modularização do `MainActivity.kt`, drivers Vulkan customizados (Adreno / Turnip), multi-jogador (Portas 1–4), cheats (Gecko/AR) e R8/ProGuard.

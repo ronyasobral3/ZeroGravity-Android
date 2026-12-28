@@ -4,10 +4,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -19,11 +20,13 @@ import android.os.PerformanceHintManager
 import android.os.PowerManager
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.PixelCopy
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -31,7 +34,6 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -40,12 +42,14 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.round
 
 class MainActivity : Activity(), SurfaceHolder.Callback {
 
@@ -88,31 +92,64 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    private data class StateSlotCardViews(
+        val slot: Int,
+        val container: LinearLayout,
+        val thumbBox: FrameLayout,
+        val thumbImage: ImageView,
+        val emptyLabel: TextView,
+        val titleLabel: TextView,
+        val badgeLabel: TextView,
+        val timeLabel: TextView,
+        val hintLabel: TextView
+    )
+
+    private data class RemapCardViews(
+        val container: LinearLayout,
+        val nameLabel: TextView,
+        val keyLabel: TextView
+    )
+
     private lateinit var rootLayout: FrameLayout
     private lateinit var surfaceView: SurfaceView
-    private lateinit var layoutEditorBackdrop: View
+    private lateinit var editorGridView: EditorGridView
     private lateinit var touchOverlay: FrameLayout
-    private lateinit var layoutEditorBar: LinearLayout
-    private lateinit var editorStatusText: TextView
+    private lateinit var editorControlsOverlay: FrameLayout
+    private lateinit var editorCtrlNameText: TextView
+    private lateinit var editorScaleText: TextView
+    private lateinit var editorSnapBtn: TextView
     private lateinit var inGameSettingsBtn: ImageButton
     private lateinit var inGameMenuOverlay: FrameLayout
     private lateinit var inGameMenuStatusText: TextView
-    private lateinit var inGameMenuToggleTouchBtn: Button
-    private val loadSlotButtons = mutableListOf<Button>()
+    private lateinit var inGameMenuToggleTouchLabel: TextView
+    private lateinit var stateSlotsOverlay: FrameLayout
+    private lateinit var stateSlotsTitleText: TextView
+    private lateinit var stateSlotsBannerBox: LinearLayout
+    private lateinit var stateSlotsStatusText: TextView
+    private val stateSlotCards = mutableListOf<StateSlotCardViews>()
+    private var stateSlotsSaveMode = true
+    private var pendingStateThumbnail: Bitmap? = null
+
     private lateinit var launcherScreen: LinearLayout
-    private lateinit var settingsOverlay: FrameLayout
-    private lateinit var gamepadRemapOverlay: FrameLayout
-    private lateinit var remapStatusText: TextView
-    private val remapButtons = linkedMapOf<Int, Button>()
-    private val touchControlViews = linkedMapOf<String, View>()
-    private lateinit var subtitleText: TextView
+    private lateinit var launcherHeaderBadge: TextView
+    private lateinit var discStatusBadge: TextView
+    private lateinit var discFileNameText: TextView
+    private lateinit var discMetaText: TextView
     private lateinit var gamePathText: TextView
     private lateinit var copyProgressBar: ProgressBar
-    private lateinit var pickGameBtn: Button
-    private lateinit var settingsBtn: Button
-    private lateinit var runGameBtn: Button
-    private lateinit var exportSavesBtn: Button
-    private lateinit var importSavesBtn: Button
+    private lateinit var pickGameBtn: TextView
+    private lateinit var settingsBtn: TextView
+    private lateinit var runGameBtn: TextView
+    private lateinit var exportSavesBtn: TextView
+    private lateinit var importSavesBtn: TextView
+
+    private lateinit var settingsOverlay: FrameLayout
+    private lateinit var settingsSummaryBadge: TextView
+    private lateinit var gamepadRemapOverlay: FrameLayout
+    private lateinit var remapBannerBox: LinearLayout
+    private lateinit var remapStatusText: TextView
+    private val remapCards = linkedMapOf<Int, RemapCardViews>()
+    private val touchControlViews = linkedMapOf<String, View>()
 
     private var surfaceReady = false
     private var gameStarted = false
@@ -121,6 +158,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var touchVisible = true
     private var isEditingControls = false
     private var editOpenedFromGame = false
+    private var editorSnapToGrid = true
     private var selectedControlId = ControlLayoutManager.CTRL_STICK
     private var dragStartRawX = 0f
     private var dragStartRawY = 0f
@@ -201,9 +239,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun updateAdpfHint() {
         if (!prefAdpfEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        if (adpfSession == null) {
-            startAdpfIfSupported()
-        }
+        if (adpfSession == null) startAdpfIfSupported()
         val session = adpfSession ?: return
         try {
             val fps = nativeGetLatestFps()
@@ -251,7 +287,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         loadSettings()
 
-        val root = FrameLayout(this)
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(UiTheme.BG)
+        }
         rootLayout = root
 
         surfaceView = SurfaceView(this)
@@ -264,12 +302,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         )
 
-        layoutEditorBackdrop = View(this).apply {
-            setBackgroundColor(0xD9061024.toInt())
+        editorGridView = EditorGridView(this).apply {
             visibility = View.GONE
         }
         root.addView(
-            layoutEditorBackdrop,
+            editorGridView,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -287,45 +324,49 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         )
 
-        layoutEditorBar = buildLayoutEditorBar()
-        layoutEditorBar.visibility = View.GONE
-        val d = resources.displayMetrics.density
+        editorControlsOverlay = buildEditorControlsOverlay()
+        editorControlsOverlay.visibility = View.GONE
         root.addView(
-            layoutEditorBar,
+            editorControlsOverlay,
             FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            ).apply {
-                topMargin = (14 * d).toInt()
-            }
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
         )
 
         inGameSettingsBtn = ImageButton(this).apply {
             setImageResource(R.drawable.ic_settings)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            contentDescription = "Configurações"
-            background = makeRoundedBg(0x990E2046.toInt(), 0x8893C5FD.toInt(), 20f, 1.2f)
-            setPadding((9 * d).toInt(), (9 * d).toInt(), (9 * d).toInt(), (9 * d).toInt())
-            alpha = 0.72f
+            contentDescription = "Menu rápido"
+            background = UiTheme.circle(this@MainActivity, 0xCC2E292B.toInt(), UiTheme.OUTLINE_VARIANT, 1.2f)
+            val pad = UiTheme.dp(this@MainActivity, 9f)
+            setPadding(pad, pad, pad, pad)
+            alpha = 0.85f
             visibility = View.GONE
-            setOnClickListener {
-                openInGameMenu()
+            setOnClickListener { openInGameMenu() }
+        }
+        val gearSize = UiTheme.dp(this, 40f)
+        root.addView(
+            inGameSettingsBtn,
+            FrameLayout.LayoutParams(gearSize, gearSize, Gravity.TOP or Gravity.END).apply {
+                setMargins(0, UiTheme.dp(this@MainActivity, 24f), UiTheme.dp(this@MainActivity, 14f), 0)
             }
-        }
-        val gearParams = FrameLayout.LayoutParams(
-            (40 * d).toInt(),
-            (40 * d).toInt(),
-            Gravity.TOP or Gravity.END
-        ).apply {
-            setMargins(0, (28 * d).toInt(), (14 * d).toInt(), 0)
-        }
-        root.addView(inGameSettingsBtn, gearParams)
+        )
 
         inGameMenuOverlay = buildInGameMenuOverlay()
         inGameMenuOverlay.visibility = View.GONE
         root.addView(
             inGameMenuOverlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        stateSlotsOverlay = buildStateSlotsOverlay()
+        stateSlotsOverlay.visibility = View.GONE
+        root.addView(
+            stateSlotsOverlay,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -391,207 +432,300 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun makeRoundedBg(color: Int, strokeColor: Int, radiusDp: Float, strokeDp: Float = 1.5f): GradientDrawable {
-        val d = resources.displayMetrics.density
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = radiusDp * d
-            setColor(color)
-            setStroke((strokeDp * d).toInt(), strokeColor)
-        }
-    }
-
+    // -------------------------------------------------------------------------
+    // 1. TELA INICIAL (LAUNCHER) — Crimson Racing & Carbon 2-column landscape
+    // -------------------------------------------------------------------------
     private fun buildLauncherScreen(): LinearLayout {
-        val d = resources.displayMetrics.density
-        val padH = (32 * d).toInt()
-        val padV = (18 * d).toInt()
-
-        val container = LinearLayout(this).apply {
+        val ctx = this
+        val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(0xFF08142E.toInt())
-            setPadding(padH, padV, padH, padV)
+            setBackgroundColor(UiTheme.BG)
             isClickable = true
             isFocusable = true
         }
 
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            background = makeRoundedBg(0xFF0E2046.toInt(), 0x553B82F6, 18f, 1.5f)
-            setPadding((28 * d).toInt(), (20 * d).toInt(), (28 * d).toInt(), (22 * d).toInt())
+        // Top Header Bar
+        val header = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(UiTheme.SURFACE)
+            setPadding(UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 10f))
         }
+        val logoBox = FrameLayout(ctx).apply {
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_HIGH, UiTheme.OUTLINE_VARIANT, 8f, 1f)
+            val p = UiTheme.dp(ctx, 3f)
+            setPadding(p, p, p, p)
+        }
+        val logoImg = ImageView(ctx).apply {
+            setImageResource(R.drawable.app_logo)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+        logoBox.addView(
+            logoImg,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        header.addView(logoBox, LinearLayout.LayoutParams(UiTheme.dp(ctx, 36f), UiTheme.dp(ctx, 36f)))
 
-        val logoRow = LinearLayout(this).apply {
+        val brandTitle = TextView(ctx).apply {
+            text = "ZeroGravity Android"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+            setPadding(UiTheme.dp(ctx, 12f), 0, 0, 0)
+            maxLines = 1
+        }
+        launcherHeaderBadge = TextView(ctx).apply {
+            text = formatHeaderBadge()
+            textSize = 11.5f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(UiTheme.SECONDARY)
+            setPadding(UiTheme.dp(ctx, 12f), 0, 0, 0)
+            maxLines = 1
+        }
+        val titleWrap = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        titleWrap.addView(brandTitle)
+        titleWrap.addView(launcherHeaderBadge)
+        header.addView(titleWrap, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        val logo = ImageView(this).apply {
-            setImageResource(R.drawable.app_logo)
-            scaleType = ImageView.ScaleType.FIT_CENTER
+        val headerGear = ImageButton(ctx).apply {
+            setImageResource(R.drawable.ic_settings)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = "Configurações"
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_HIGH, UiTheme.OUTLINE_VARIANT, 8f, 1f)
+            val p = UiTheme.dp(ctx, 9f)
+            setPadding(p, p, p, p)
+            setOnClickListener { openSettingsOverlay() }
         }
-        logoRow.addView(logo, LinearLayout.LayoutParams((108 * d).toInt(), (108 * d).toInt()))
+        header.addView(headerGear, LinearLayout.LayoutParams(UiTheme.dp(ctx, 38f), UiTheme.dp(ctx, 38f)))
 
-        val titleCol = LinearLayout(this).apply {
+        root.addView(header)
+        root.addView(UiTheme.divider(ctx))
+
+        // Main 2-column content area
+        val body = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 10f))
+        }
+
+        // LEFT CARD: Selected Disc + Saved Route + Actions
+        val leftCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding((20 * d).toInt(), 0, 0, 0)
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 10f, 1f)
+            setPadding(UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 14f))
         }
-        val title = TextView(this).apply {
-            text = "ZeroGravity Android"
-            textSize = 20f
+
+        val discHeaderRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val discIcon = TextView(ctx).apply {
+            text = "◎"
+            textSize = 24f
+            gravity = Gravity.CENTER
+            setTextColor(UiTheme.SECONDARY)
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_HIGH, UiTheme.OUTLINE_VARIANT, 10f, 1f)
+        }
+        discHeaderRow.addView(discIcon, LinearLayout.LayoutParams(UiTheme.dp(ctx, 52f), UiTheme.dp(ctx, 52f)))
+
+        val discInfoCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(UiTheme.dp(ctx, 14f), 0, 0, 0)
+        }
+        discStatusBadge = TextView(ctx).apply {
+            text = "○ Nenhum disco selecionado"
+            textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(UiTheme.OUTLINE)
+        }
+        discFileNameText = TextView(ctx).apply {
+            text = "Selecione sua imagem de disco"
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            setPadding(0, UiTheme.dp(ctx, 2f), 0, UiTheme.dp(ctx, 2f))
+        }
+        discMetaText = TextView(ctx).apply {
+            text = formatDiscMeta(null)
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(UiTheme.ON_SURFACE_VARIANT)
             maxLines = 1
         }
-        subtitleText = TextView(this).apply {
-            text = formatSubtitle()
-            textSize = 12f
-            setTextColor(0xFF93C5FD.toInt())
-            setPadding(0, (4 * d).toInt(), 0, 0)
-            maxLines = 1
-        }
-        gamePathText = TextView(this).apply {
-            text = "Nenhum arquivo selecionado"
-            textSize = 12f
-            setTextColor(0xFFE2E8F0.toInt())
-            setPadding(0, (10 * d).toInt(), 0, 0)
-            maxLines = 2
-        }
-        titleCol.addView(title)
-        titleCol.addView(subtitleText)
-        titleCol.addView(gamePathText)
-        logoRow.addView(
-            titleCol,
+        discInfoCol.addView(discStatusBadge)
+        discInfoCol.addView(discFileNameText)
+        discInfoCol.addView(discMetaText)
+        discHeaderRow.addView(
+            discInfoCol,
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
-        card.addView(
-            logoRow,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
+        leftCard.addView(discHeaderRow)
 
-        copyProgressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+        copyProgressBar = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = 0
             visibility = View.GONE
         }
-        val progLp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            (10 * d).toInt()
-        ).apply { topMargin = (14 * d).toInt() }
-        card.addView(copyProgressBar, progLp)
-
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        val btnRowLp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = (20 * d).toInt() }
-
-        pickGameBtn = Button(this).apply {
-            text = "SELECIONAR ISO / RVZ"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFFFFFF.toInt())
-            background = makeRoundedBg(0xFF1D4ED8.toInt(), 0x8893C5FD.toInt(), 12f, 1.5f)
-            setPadding((18 * d).toInt(), (11 * d).toInt(), (18 * d).toInt(), (11 * d).toInt())
-            setOnClickListener { openGamePicker() }
-        }
-
-        settingsBtn = Button(this).apply {
-            text = "CONFIGURAÇÕES"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFE2E8F0.toInt())
-            background = makeRoundedBg(0xFF1E293B.toInt(), 0x8864748B.toInt(), 12f, 1.5f)
-            setPadding((18 * d).toInt(), (11 * d).toInt(), (18 * d).toInt(), (11 * d).toInt())
-            setOnClickListener {
-                settingsOverlay.visibility = View.VISIBLE
+        leftCard.addView(
+            copyProgressBar,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, UiTheme.dp(ctx, 8f)).apply {
+                topMargin = UiTheme.dp(ctx, 10f)
             }
+        )
+
+        // Recessed saved path box
+        val routeBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOWEST, UiTheme.OUTLINE_VARIANT, 8f, 1f)
+            setPadding(UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 10f))
         }
-
-        runGameBtn = Button(this).apply {
-            text = "RODAR JOGO"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFFFFFF.toInt())
-            background = makeRoundedBg(0xFF059669.toInt(), 0xAA6EE7B7.toInt(), 12f, 1.5f)
-            setPadding((22 * d).toInt(), (11 * d).toInt(), (22 * d).toInt(), (11 * d).toInt())
-            setOnClickListener { tryStartGame() }
+        val routeCaption = TextView(ctx).apply {
+            text = "Caminho salvo"
+            textSize = 11f
+            setTextColor(UiTheme.OUTLINE)
         }
+        gamePathText = TextView(ctx).apply {
+            text = "Nenhum arquivo selecionado. Toque em \"Selecionar ISO / RVZ\"."
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(UiTheme.ON_SURFACE)
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            setPadding(0, UiTheme.dp(ctx, 4f), 0, 0)
+        }
+        routeBox.addView(routeCaption)
+        routeBox.addView(gamePathText)
+        leftCard.addView(
+            routeBox,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+                topMargin = UiTheme.dp(ctx, 12f)
+                bottomMargin = UiTheme.dp(ctx, 12f)
+            }
+        )
 
-        btnRow.addView(pickGameBtn)
-        val cfgLp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { leftMargin = (12 * d).toInt() }
-        btnRow.addView(settingsBtn, cfgLp)
-        val runLp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { leftMargin = (12 * d).toInt() }
-        btnRow.addView(runGameBtn, runLp)
-        card.addView(btnRow, btnRowLp)
-
-        val saveRow = LinearLayout(this).apply {
+        // Bottom row inside left card: Trocar ISO / Configurações
+        val leftBtns = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_VERTICAL
         }
-        exportSavesBtn = Button(this).apply {
-            text = "EXPORTAR SAVE (.ZIP)"
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFF93C5FD.toInt())
-            background = makeRoundedBg(0xFF10254D.toInt(), 0x663B82F6, 10f, 1.2f)
-            setPadding((14 * d).toInt(), (8 * d).toInt(), (14 * d).toInt(), (8 * d).toInt())
-            setOnClickListener { launchExportSaves() }
-        }
-        importSavesBtn = Button(this).apply {
-            text = "IMPORTAR SAVE (.ZIP)"
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFF93C5FD.toInt())
-            background = makeRoundedBg(0xFF10254D.toInt(), 0x663B82F6, 10f, 1.2f)
-            setPadding((14 * d).toInt(), (8 * d).toInt(), (14 * d).toInt(), (8 * d).toInt())
-            setOnClickListener { launchImportSaves() }
-        }
-        saveRow.addView(exportSavesBtn)
-        saveRow.addView(
-            importSavesBtn,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { leftMargin = (12 * d).toInt() }
+        pickGameBtn = UiTheme.makeActionBtn(
+            ctx, "Selecionar ISO / RVZ",
+            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 12f, padVDp = 12f
+        ) { openGamePicker() }
+        settingsBtn = UiTheme.makeActionBtn(
+            ctx, "Configurações",
+            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 12f, padVDp = 12f
+        ) { openSettingsOverlay() }
+        leftBtns.addView(pickGameBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        leftBtns.addView(
+            settingsBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = UiTheme.dp(ctx, 10f)
+            }
         )
-        card.addView(
-            saveRow,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (12 * d).toInt() }
+        leftCard.addView(leftBtns)
+
+        // RIGHT COLUMN: Hero Rodar jogo + Backup de saves (.ZIP)
+        val rightCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        runGameBtn = UiTheme.makeActionBtn(
+            ctx, "▶   Rodar jogo",
+            fillColor = UiTheme.PRIMARY, textColor = UiTheme.ON_PRIMARY,
+            strokeColor = 0, radiusDp = 10f, padHDp = 18f, padVDp = 18f, textSizeSp = 17f
+        ) { tryStartGame() }
+        rightCol.addView(
+            runGameBtn,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         )
 
-        val hint = TextView(this).apply {
+        val backupCard = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 10f, 1f)
+            setPadding(UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 12f))
+        }
+        val backupHdr = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, UiTheme.dp(ctx, 10f))
+        }
+        val backupTitle = TextView(ctx).apply {
+            text = "Backup de saves"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+        }
+        val backupTag = TextView(ctx).apply {
+            text = ".ZIP"
+            textSize = 11.5f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(UiTheme.SECONDARY)
+        }
+        backupHdr.addView(backupTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        backupHdr.addView(backupTag)
+        backupCard.addView(backupHdr)
+
+        val backupBtns = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        exportSavesBtn = UiTheme.makeActionBtn(
+            ctx, "Exportar",
+            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 10f, padVDp = 11f, textSizeSp = 12.5f
+        ) { launchExportSaves() }
+        importSavesBtn = UiTheme.makeActionBtn(
+            ctx, "Importar",
+            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 10f, padVDp = 11f, textSizeSp = 12.5f
+        ) { launchImportSaves() }
+        backupBtns.addView(exportSavesBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        backupBtns.addView(
+            importSavesBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = UiTheme.dp(ctx, 8f)
+            }
+        )
+        backupCard.addView(backupBtns)
+
+        rightCol.addView(
+            backupCard,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = UiTheme.dp(ctx, 12f) }
+        )
+
+        body.addView(leftCard, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.38f))
+        body.addView(
+            rightCol,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
+                leftMargin = UiTheme.dp(ctx, 14f)
+            }
+        )
+        root.addView(body, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // Legal footer strip
+        root.addView(UiTheme.divider(ctx))
+        val footer = TextView(ctx).apply {
             text = "Use apenas sua própria cópia do disco (.iso, .rvz, .wbfs, .gcm ou .dol)."
             textSize = 11f
-            setTextColor(0xFF94A3B8.toInt())
-            setPadding(0, (10 * d).toInt(), 0, 0)
+            gravity = Gravity.CENTER
+            setTextColor(UiTheme.OUTLINE)
+            setBackgroundColor(UiTheme.SURFACE)
+            setPadding(UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 7f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 7f))
         }
-        card.addView(hint)
-
-        container.addView(
-            card,
-            LinearLayout.LayoutParams(
-                (560 * d).toInt(),
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
-        return container
+        root.addView(footer)
+        return root
     }
 
     private fun loadSettings() {
@@ -609,6 +743,32 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         reloadGamepadBindings()
     }
 
+    private fun saveSettings() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(KEY_GFX_BACKEND, prefGfxBackend)
+            .putInt(KEY_EFB_SCALE, prefEfbScale)
+            .putInt(KEY_ASPECT_MODE, prefAspectMode)
+            .putBoolean(KEY_SHOW_FPS, prefShowFps)
+            .putInt(KEY_OVERLAY_OPACITY, prefOverlayOpacity)
+            .putInt(KEY_CPU_CLOCK_PCT, prefCpuClockPct)
+            .putBoolean(KEY_VBI_SKIP, prefVbiSkip)
+            .putBoolean(KEY_GPU_TEX_DECODE, prefGpuTexDecode)
+            .putBoolean(KEY_ADPF_ENABLED, prefAdpfEnabled)
+            .apply()
+        if (::launcherHeaderBadge.isInitialized) {
+            launcherHeaderBadge.text = formatHeaderBadge()
+        }
+        if (::discMetaText.isInitialized) {
+            discMetaText.text = formatDiscMeta(selectedGameFile)
+        }
+        if (::settingsSummaryBadge.isInitialized) {
+            settingsSummaryBadge.text = formatSettingsSummary()
+        }
+        if (::touchOverlay.isInitialized) {
+            touchOverlay.alpha = prefOverlayOpacity / 100f
+        }
+    }
+
     private fun reloadGamepadBindings() {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         gamepadBindings.clear()
@@ -622,559 +782,1027 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun saveSettings() {
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(KEY_GFX_BACKEND, prefGfxBackend)
-            .putInt(KEY_EFB_SCALE, prefEfbScale)
-            .putInt(KEY_ASPECT_MODE, prefAspectMode)
-            .putBoolean(KEY_SHOW_FPS, prefShowFps)
-            .putInt(KEY_OVERLAY_OPACITY, prefOverlayOpacity)
-            .putInt(KEY_CPU_CLOCK_PCT, prefCpuClockPct)
-            .putBoolean(KEY_VBI_SKIP, prefVbiSkip)
-            .putBoolean(KEY_GPU_TEX_DECODE, prefGpuTexDecode)
-            .putBoolean(KEY_ADPF_ENABLED, prefAdpfEnabled)
-            .apply()
-        if (::subtitleText.isInitialized) {
-            subtitleText.text = formatSubtitle()
-        }
-        if (::touchOverlay.isInitialized) {
-            touchOverlay.alpha = prefOverlayOpacity / 100f
-        }
+    private fun formatHeaderBadge(): String {
+        val backend = if (prefGfxBackend == "OGL") "OPENGL ES" else "VULKAN"
+        return "ARM64  •  JITARM64  •  $backend"
     }
 
-    private fun formatSubtitle(): String {
-        val backendLabel = if (prefGfxBackend == "OGL") "OpenGL ES" else "Vulkan"
-        val aspectLabel = when (prefAspectMode) {
+    private fun formatSettingsSummary(): String {
+        val backend = if (prefGfxBackend == "OGL") "OpenGL ES" else "Vulkan"
+        val res = when (prefEfbScale) {
+            2 -> "2x (720p)"
+            3 -> "3x (1080p)"
+            else -> "1x (480p)"
+        }
+        val cpu = if (prefCpuClockPct != 100) "  •  CPU ${prefCpuClockPct}%" else ""
+        return "$backend  •  $res$cpu"
+    }
+
+    private fun formatDiscMeta(file: File?): String {
+        val backend = if (prefGfxBackend == "OGL") "OpenGL ES" else "Vulkan"
+        val aspect = when (prefAspectMode) {
             0 -> "Auto"
             1 -> "16:9"
             2 -> "4:3"
-            3 -> "Tela Cheia"
+            3 -> "Esticar"
             else -> "16:9"
         }
-        val clockPart = if (prefCpuClockPct != 100) ", CPU ${prefCpuClockPct}%" else ""
-        return "Android ARM64  •  JITARM64 + $backendLabel (${prefEfbScale}x, $aspectLabel$clockPart)"
+        val clock = if (prefCpuClockPct != 100) "  •  CPU ${prefCpuClockPct}%" else ""
+        return if (file != null && file.exists()) {
+            val sizeMb = file.length() / (1024.0 * 1024.0)
+            "%.1f MB  •  %s %dx  •  %s%s".format(sizeMb, backend, prefEfbScale, aspect, clock)
+        } else {
+            "$backend ${prefEfbScale}x  •  $aspect$clock"
+        }
     }
 
-    private fun <T> buildOptionRow(
-        label: String,
-        options: List<Pair<String, T>>,
-        getSelected: () -> T,
-        onSelect: (T) -> Unit
-    ): LinearLayout {
-        val d = resources.displayMetrics.density
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, (7 * d).toInt(), 0, (7 * d).toInt())
+    // -------------------------------------------------------------------------
+    // 2. CONFIGURAÇÕES — Left Category Rail (Vídeo / Desempenho / Controles)
+    // -------------------------------------------------------------------------
+    private fun openSettingsOverlay() {
+        if (::settingsSummaryBadge.isInitialized) {
+            settingsSummaryBadge.text = formatSettingsSummary()
         }
-        val title = TextView(this).apply {
-            text = label
-            textSize = 13f
-            setTextColor(0xFFE2E8F0.toInt())
-        }
-        row.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        val pills = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-        }
-        val buttons = mutableListOf<Pair<TextView, T>>()
-
-        fun refreshPills() {
-            val cur = getSelected()
-            for ((btn, value) in buttons) {
-                val selected = (value == cur)
-                btn.background = if (selected) {
-                    makeRoundedBg(0xFF2563EB.toInt(), 0xCC93C5FD.toInt(), 8f, 1.5f)
-                } else {
-                    makeRoundedBg(0xFF16274D.toInt(), 0x553B82F6, 8f, 1f)
-                }
-                btn.setTextColor(if (selected) 0xFFFFFFFF.toInt() else 0xFFCBD5E1.toInt())
-                btn.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            }
-        }
-
-        for ((index, pair) in options.withIndex()) {
-            val (textLabel, value) = pair
-            val pill = TextView(this).apply {
-                text = textLabel
-                textSize = 12f
-                gravity = Gravity.CENTER
-                setPadding((12 * d).toInt(), (7 * d).toInt(), (12 * d).toInt(), (7 * d).toInt())
-                setOnClickListener {
-                    onSelect(value)
-                    saveSettings()
-                    refreshPills()
-                }
-            }
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                if (index > 0) leftMargin = (6 * d).toInt()
-            }
-            pills.addView(pill, lp)
-            buttons.add(pill to value)
-        }
-        refreshPills()
-        row.addView(pills)
-        return row
+        settingsOverlay.visibility = View.VISIBLE
     }
 
     private fun buildSettingsOverlay(): FrameLayout {
-        val d = resources.displayMetrics.density
-        val backdrop = FrameLayout(this).apply {
-            setBackgroundColor(0xCC040A18.toInt())
+        val ctx = this
+        val backdrop = FrameLayout(ctx).apply {
+            setBackgroundColor(UiTheme.SURFACE)
             isClickable = true
             isFocusable = true
-            setOnClickListener { visibility = View.GONE }
         }
 
-        val card = LinearLayout(this).apply {
+        val shell = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = makeRoundedBg(0xFF0E2046.toInt(), 0x883B82F6.toInt(), 18f, 1.5f)
-            setPadding((24 * d).toInt(), (18 * d).toInt(), (24 * d).toInt(), (18 * d).toInt())
-            isClickable = true
         }
 
-        val headerRow = LinearLayout(this).apply {
+        // Top Header
+        val header = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, (10 * d).toInt())
+            setBackgroundColor(UiTheme.SURFACE)
+            setPadding(UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 10f))
         }
-        val heading = TextView(this).apply {
+        val heading = TextView(ctx).apply {
             text = "Configurações"
             textSize = 18f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(UiTheme.ON_SURFACE)
         }
-        val closeBtn = Button(this).apply {
-            text = "FECHAR"
+        settingsSummaryBadge = TextView(ctx).apply {
+            text = formatSettingsSummary()
             textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFFFFFF.toInt())
-            background = makeRoundedBg(0xFF1D4ED8.toInt(), 0x8893C5FD.toInt(), 10f, 1.5f)
-            setPadding((16 * d).toInt(), (7 * d).toInt(), (16 * d).toInt(), (7 * d).toInt())
-            setOnClickListener { backdrop.visibility = View.GONE }
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(UiTheme.SECONDARY)
+            setPadding(UiTheme.dp(ctx, 14f), 0, 0, 0)
         }
-        headerRow.addView(heading, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        headerRow.addView(closeBtn)
-        card.addView(headerRow)
-
-        val scroll = ScrollView(this)
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-
-        content.addView(
-            buildOptionRow(
-                label = "Backend gráfico",
-                options = listOf("Vulkan" to "Vulkan", "OpenGL ES" to "OGL"),
-                getSelected = { prefGfxBackend },
-                onSelect = { prefGfxBackend = it }
-            )
-        )
-        content.addView(
-            buildOptionRow(
-                label = "Resolução interna",
-                options = listOf("1x (480p)" to 1, "2x (720p)" to 2, "3x (1080p)" to 3),
-                getSelected = { prefEfbScale },
-                onSelect = { prefEfbScale = it }
-            )
-        )
-        content.addView(
-            buildOptionRow(
-                label = "Proporção da tela",
-                options = listOf("16:9" to 1, "Auto" to 0, "4:3" to 2, "Esticar" to 3),
-                getSelected = { prefAspectMode },
-                onSelect = { prefAspectMode = it }
-            )
-        )
-        content.addView(
-            buildOptionRow(
-                label = "Clock da CPU emulada",
-                options = listOf("60%" to 60, "70%" to 70, "80%" to 80, "100%" to 100),
-                getSelected = { prefCpuClockPct },
-                onSelect = { prefCpuClockPct = it }
-            )
-        )
-        content.addView(
-            buildOptionRow(
-                label = "VBI Skip (menos engasgos de áudio)",
-                options = listOf("Ligado" to true, "Desligado" to false),
-                getSelected = { prefVbiSkip },
-                onSelect = { prefVbiSkip = it }
-            )
-        )
-        content.addView(
-            buildOptionRow(
-                label = "Decodificação de texturas na GPU",
-                options = listOf("Ligado" to true, "Desligado" to false),
-                getSelected = { prefGpuTexDecode },
-                onSelect = { prefGpuTexDecode = it }
-            )
-        )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            content.addView(
-                buildOptionRow(
-                    label = "Modo desempenho Android (ADPF)",
-                    options = listOf("Ligado" to true, "Desligado" to false),
-                    getSelected = { prefAdpfEnabled },
-                    onSelect = { prefAdpfEnabled = it }
-                )
-            )
-        }
-        content.addView(
-            buildOptionRow(
-                label = "Contador de FPS na tela",
-                options = listOf("Ligado" to true, "Desligado" to false),
-                getSelected = { prefShowFps },
-                onSelect = { prefShowFps = it }
-            )
-        )
-        content.addView(
-            buildOptionRow(
-                label = "Opacidade dos botões na tela",
-                options = listOf("35%" to 35, "60%" to 60, "85%" to 85, "100%" to 100),
-                getSelected = { prefOverlayOpacity },
-                onSelect = { prefOverlayOpacity = it }
-            )
-        )
-
-        // Custom controls action rows
-        val customRow = LinearLayout(this).apply {
+        val hdrLeft = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, (10 * d).toInt(), 0, (4 * d).toInt())
         }
-        val editTouchBtn = Button(this).apply {
-            text = "EDITAR BOTÕES NA TELA"
-            textSize = 11.5f
+        hdrLeft.addView(heading)
+        hdrLeft.addView(settingsSummaryBadge)
+
+        val closeBtn = UiTheme.makeActionBtn(
+            ctx, "Fechar",
+            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 18f, padVDp = 9f, textSizeSp = 12.5f
+        ) { backdrop.visibility = View.GONE }
+
+        header.addView(hdrLeft, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(closeBtn)
+        shell.addView(header)
+        shell.addView(UiTheme.divider(ctx))
+
+        // Split Body: Left Category Rail + Right Content Pane
+        val split = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        val leftRail = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(UiTheme.SURFACE_LOWEST)
+            setPadding(UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 12f))
+        }
+        val railDivider = View(ctx).apply {
+            setBackgroundColor(UiTheme.OUTLINE_VARIANT)
+        }
+
+        val rightScroll = ScrollView(ctx).apply {
+            setBackgroundColor(UiTheme.BG)
+        }
+        val rightContainer = FrameLayout(ctx).apply {
+            setPadding(UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 14f))
+        }
+
+        // --- TAB 1: VÍDEO ---
+        val panelVideo = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_CONTAINER, UiTheme.OUTLINE_VARIANT, 10f, 1f)
+            setPadding(UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 14f))
+        }
+
+        // Backend gráfico
+        val backendRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, UiTheme.dp(ctx, 12f))
+        }
+        val backendInfo = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        backendInfo.addView(TextView(ctx).apply {
+            text = "Backend gráfico"
+            textSize = 14.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFFFFFF.toInt())
-            background = makeRoundedBg(0xFF1E293B.toInt(), 0x8864748B.toInt(), 10f, 1.2f)
-            setPadding((12 * d).toInt(), (9 * d).toInt(), (12 * d).toInt(), (9 * d).toInt())
-            setOnClickListener { enterControlLayoutEditor(fromGame = false) }
-        }
-        val remapGamepadBtn = Button(this).apply {
-            text = "REMAPEAR CONTROLE FÍSICO"
+            setTextColor(UiTheme.ON_SURFACE)
+        })
+        backendInfo.addView(TextView(ctx).apply {
+            text = "Vulkan reduz latência; use OpenGL ES se notar artefatos."
             textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFFFFFF.toInt())
-            background = makeRoundedBg(0xFF1E293B.toInt(), 0x8864748B.toInt(), 10f, 1.2f)
-            setPadding((12 * d).toInt(), (9 * d).toInt(), (12 * d).toInt(), (9 * d).toInt())
-            setOnClickListener { openGamepadRemapOverlay() }
+            setTextColor(UiTheme.ON_SURFACE_VARIANT)
+            setPadding(0, UiTheme.dp(ctx, 2f), UiTheme.dp(ctx, 12f), 0)
+        })
+        val backendSeg = UiTheme.makeSegmented(
+            ctx,
+            listOf("Vulkan" to "Vulkan", "OpenGL ES" to "OGL"),
+            getSelected = { prefGfxBackend }
+        ) {
+            prefGfxBackend = it
+            saveSettings()
         }
-        customRow.addView(
-            editTouchBtn,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        customRow.addView(
-            remapGamepadBtn,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = (10 * d).toInt()
+        backendRow.addView(backendInfo, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        backendRow.addView(backendSeg, LinearLayout.LayoutParams(UiTheme.dp(ctx, 210f), LinearLayout.LayoutParams.WRAP_CONTENT))
+        panelVideo.addView(backendRow)
+        panelVideo.addView(UiTheme.divider(ctx))
+
+        // Resolução interna
+        val resHdr = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, UiTheme.dp(ctx, 12f), 0, UiTheme.dp(ctx, 8f))
+        }
+        resHdr.addView(TextView(ctx).apply {
+            text = "Resolução interna"
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        resHdr.addView(TextView(ctx).apply {
+            text = "1x prioriza 60 FPS; 2x equilibra nitidez em 3D."
+            textSize = 11.5f
+            setTextColor(UiTheme.ON_SURFACE_VARIANT)
+        })
+        panelVideo.addView(resHdr)
+        val resSeg = UiTheme.makeSegmented(
+            ctx,
+            listOf("1x 480p" to 1, "2x 720p" to 2, "3x 1080p" to 3),
+            getSelected = { prefEfbScale },
+            mono = true
+        ) {
+            prefEfbScale = it
+            saveSettings()
+        }
+        panelVideo.addView(
+            resSeg,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = UiTheme.dp(ctx, 12f)
             }
         )
-        content.addView(customRow)
+        panelVideo.addView(UiTheme.divider(ctx))
 
-        val note = TextView(this).apply {
-            text = "As alterações são salvas automaticamente e aplicadas ao iniciar o jogo."
-            textSize = 11f
-            setTextColor(0xFF94A3B8.toInt())
-            setPadding(0, (10 * d).toInt(), 0, 0)
+        // Proporção da tela
+        val aspHdr = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, UiTheme.dp(ctx, 12f), 0, UiTheme.dp(ctx, 8f))
         }
-        content.addView(note)
+        aspHdr.addView(TextView(ctx).apply {
+            text = "Proporção da tela"
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        aspHdr.addView(TextView(ctx).apply {
+            text = "Enquadramento do quadro no visor."
+            textSize = 11.5f
+            setTextColor(UiTheme.ON_SURFACE_VARIANT)
+        })
+        panelVideo.addView(aspHdr)
+        val aspSeg = UiTheme.makeSegmented(
+            ctx,
+            listOf("16:9" to 1, "Auto" to 0, "4:3" to 2, "Esticar" to 3),
+            getSelected = { prefAspectMode },
+            mono = true
+        ) {
+            prefAspectMode = it
+            saveSettings()
+        }
+        panelVideo.addView(aspSeg)
 
-        scroll.addView(content)
-        card.addView(
-            scroll,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+        // --- TAB 2: DESEMPENHO ---
+        val panelPerf = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_CONTAINER, UiTheme.OUTLINE_VARIANT, 10f, 1f)
+            setPadding(UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 12f))
+            visibility = View.GONE
+        }
+
+        // Clock da CPU stepper
+        val clockRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, UiTheme.dp(ctx, 4f), 0, UiTheme.dp(ctx, 12f))
+        }
+        val clockInfo = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        clockInfo.addView(TextView(ctx).apply {
+            text = "Clock da CPU"
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+        })
+        clockInfo.addView(TextView(ctx).apply {
+            text = "60%–100% emulado (70%–80% ajuda celulares intermediários)."
+            textSize = 11.5f
+            setTextColor(UiTheme.ON_SURFACE_VARIANT)
+            setPadding(0, UiTheme.dp(ctx, 2f), UiTheme.dp(ctx, 10f), 0)
+        })
+        val clockStepper = UiTheme.makeStepper(
+            ctx,
+            getValueText = { "${prefCpuClockPct}%" },
+            onMinus = {
+                prefCpuClockPct = (prefCpuClockPct - 10).coerceIn(60, 100)
+                saveSettings()
+            },
+            onPlus = {
+                prefCpuClockPct = (prefCpuClockPct + 10).coerceIn(60, 100)
+                saveSettings()
+            }
+        )
+        clockRow.addView(clockInfo, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        clockRow.addView(clockStepper)
+        panelPerf.addView(clockRow)
+
+        fun addToggleRow(parent: LinearLayout, title: String, desc: String, initial: Boolean, onChange: (Boolean) -> Unit) {
+            parent.addView(UiTheme.divider(ctx))
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, UiTheme.dp(ctx, 11f), 0, UiTheme.dp(ctx, 11f))
+            }
+            val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            info.addView(TextView(ctx).apply {
+                text = title
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiTheme.ON_SURFACE)
+            })
+            info.addView(TextView(ctx).apply {
+                text = desc
+                textSize = 11.5f
+                setTextColor(UiTheme.ON_SURFACE_VARIANT)
+                setPadding(0, UiTheme.dp(ctx, 2f), UiTheme.dp(ctx, 12f), 0)
+            })
+            val sw = UiTheme.makeSwitch(ctx, initial) {
+                onChange(it)
+                saveSettings()
+            }
+            row.addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(sw)
+            parent.addView(row)
+        }
+
+        addToggleRow(
+            panelPerf, "VBI Skip",
+            "Menos engasgos de áudio abaixo de 60 FPS.",
+            prefVbiSkip
+        ) { prefVbiSkip = it }
+        addToggleRow(
+            panelPerf, "Texturas na GPU",
+            "Acelera carregamento em Adreno e Mali compatíveis.",
+            prefGpuTexDecode
+        ) { prefGpuTexDecode = it }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            addToggleRow(
+                panelPerf, "Modo ADPF",
+                "Prioridade térmica e de clock no Android 12+.",
+                prefAdpfEnabled
+            ) { prefAdpfEnabled = it }
+        }
+        addToggleRow(
+            panelPerf, "Contador de FPS",
+            "Exibe taxa de quadros no canto superior da tela.",
+            prefShowFps
+        ) { prefShowFps = it }
+
+        // --- TAB 3: CONTROLES ---
+        val panelControls = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+
+        // Opacidade card
+        val opCard = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_CONTAINER, UiTheme.OUTLINE_VARIANT, 10f, 1f)
+            setPadding(UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 14f))
+        }
+        val opInfo = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        opInfo.addView(TextView(ctx).apply {
+            text = "Opacidade na tela"
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+        })
+        opInfo.addView(TextView(ctx).apply {
+            text = "35% a 100%"
+            textSize = 11.5f
+            setTextColor(UiTheme.ON_SURFACE_VARIANT)
+            setPadding(0, UiTheme.dp(ctx, 2f), 0, 0)
+        })
+        val opStepper = UiTheme.makeStepper(
+            ctx,
+            getValueText = { "${prefOverlayOpacity}%" },
+            onMinus = {
+                prefOverlayOpacity = (prefOverlayOpacity - 5).coerceIn(35, 100)
+                saveSettings()
+            },
+            onPlus = {
+                prefOverlayOpacity = (prefOverlayOpacity + 5).coerceIn(35, 100)
+                saveSettings()
+            }
+        )
+        opCard.addView(opInfo, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        opCard.addView(opStepper)
+        panelControls.addView(opCard)
+
+        // Action cards: Editar botões na tela & Remapear controle físico
+        fun makeControlActionCard(
+            title: String,
+            desc: String,
+            btnLabel: String,
+            btnBg: Int,
+            btnFg: Int,
+            btnStroke: Int,
+            onClick: () -> Unit
+        ): LinearLayout {
+            return LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = UiTheme.rounded(ctx, UiTheme.SURFACE_CONTAINER, UiTheme.OUTLINE_VARIANT, 10f, 1f)
+                setPadding(UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 14f))
+                addView(TextView(ctx).apply {
+                    text = title
+                    textSize = 14.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(UiTheme.ON_SURFACE)
+                })
+                addView(TextView(ctx).apply {
+                    text = desc
+                    textSize = 11.5f
+                    setTextColor(UiTheme.ON_SURFACE_VARIANT)
+                    setPadding(0, UiTheme.dp(ctx, 3f), 0, UiTheme.dp(ctx, 12f))
+                })
+                addView(
+                    UiTheme.makeActionBtn(
+                        ctx, btnLabel,
+                        fillColor = btnBg, textColor = btnFg, strokeColor = btnStroke,
+                        radiusDp = 8f, padHDp = 14f, padVDp = 11f, textSizeSp = 13f, onClick = onClick
+                    ),
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                )
+            }
+        }
+
+        panelControls.addView(
+            makeControlActionCard(
+                "Posição e tamanho dos botões",
+                "Arraste e ajuste a escala (60%–160%) de cada botão virtual.",
+                "Editar botões na tela",
+                UiTheme.SECONDARY_CONTAINER, UiTheme.ON_SECONDARY_CONTAINER, 0
+            ) { enterControlLayoutEditor(fromGame = false) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = UiTheme.dp(ctx, 12f)
+            }
         )
 
-        val cardLp = FrameLayout.LayoutParams(
-            (560 * d).toInt(),
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.CENTER
-        ).apply {
-            topMargin = (14 * d).toInt()
-            bottomMargin = (14 * d).toInt()
+        panelControls.addView(
+            makeControlActionCard(
+                "Controle físico (Bluetooth / USB)",
+                "Mapeie os 12 botões físicos com captura ao vivo.",
+                "Remapear controle físico",
+                UiTheme.SURFACE_HIGH, UiTheme.ON_SURFACE, UiTheme.OUTLINE_VARIANT
+            ) { openGamepadRemapOverlay() },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = UiTheme.dp(ctx, 12f)
+            }
+        )
+
+        rightContainer.addView(panelVideo)
+        rightContainer.addView(panelPerf)
+        rightContainer.addView(panelControls)
+        rightScroll.addView(rightContainer)
+
+        // Left rail tabs
+        val tabDefs = listOf(
+            Triple("Vídeo", panelVideo, 0),
+            Triple("Desempenho", panelPerf, 1),
+            Triple("Controles", panelControls, 2)
+        )
+        val tabViews = mutableListOf<TextView>()
+        var activeTabIndex = 0
+
+        fun selectTab(index: Int) {
+            activeTabIndex = index
+            for ((i, triple) in tabDefs.withIndex()) {
+                val (_, panel, _) = triple
+                val tv = tabViews[i]
+                val selected = (i == index)
+                panel.visibility = if (selected) View.VISIBLE else View.GONE
+                if (selected) {
+                    tv.background = UiTheme.rounded(ctx, UiTheme.PRIMARY, 0, 8f, 0f)
+                    tv.setTextColor(UiTheme.ON_PRIMARY)
+                    tv.typeface = Typeface.DEFAULT_BOLD
+                } else {
+                    tv.background = null
+                    tv.setTextColor(UiTheme.ON_SURFACE_VARIANT)
+                    tv.typeface = Typeface.DEFAULT
+                }
+            }
+            rightScroll.scrollTo(0, 0)
         }
-        backdrop.addView(card, cardLp)
+
+        for ((i, triple) in tabDefs.withIndex()) {
+            val (label, _, _) = triple
+            val tv = TextView(ctx).apply {
+                text = label
+                textSize = 13.5f
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                setPadding(UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 12f))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { selectTab(i) }
+            }
+            tabViews.add(tv)
+            leftRail.addView(
+                tv,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    if (i > 0) topMargin = UiTheme.dp(ctx, 6f)
+                }
+            )
+        }
+        selectTab(activeTabIndex)
+
+        split.addView(leftRail, LinearLayout.LayoutParams(UiTheme.dp(ctx, 178f), LinearLayout.LayoutParams.MATCH_PARENT))
+        split.addView(railDivider, LinearLayout.LayoutParams(UiTheme.dp(ctx, 1f).coerceAtLeast(1), LinearLayout.LayoutParams.MATCH_PARENT))
+        split.addView(rightScroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+
+        shell.addView(split, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        backdrop.addView(
+            shell,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
         return backdrop
     }
 
+    // -------------------------------------------------------------------------
+    // 3. MENU RÁPIDO IN-GAME — 2-column Console Overlay
+    // -------------------------------------------------------------------------
     private fun buildInGameMenuOverlay(): FrameLayout {
-        val d = resources.displayMetrics.density
-        val backdrop = FrameLayout(this).apply {
-            setBackgroundColor(0xCC040A18.toInt())
+        val ctx = this
+        val backdrop = FrameLayout(ctx).apply {
+            setBackgroundColor(UiTheme.BACKDROP)
             isClickable = true
             isFocusable = true
             setOnClickListener { closeInGameMenu() }
         }
 
-        val card = LinearLayout(this).apply {
+        val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = makeRoundedBg(0xFF0E2046.toInt(), 0x883B82F6.toInt(), 18f, 1.5f)
-            setPadding((22 * d).toInt(), (16 * d).toInt(), (22 * d).toInt(), (16 * d).toInt())
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 14f, 1f)
+            setPadding(UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 18f))
             isClickable = true
         }
 
-        val headerRow = LinearLayout(this).apply {
+        // Header
+        val header = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, (6 * d).toInt())
+            setPadding(0, 0, 0, UiTheme.dp(ctx, 12f))
         }
-        val title = TextView(this).apply {
+        val title = TextView(ctx).apply {
             text = "Menu rápido"
             textSize = 18f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(UiTheme.ON_SURFACE)
         }
-        val continueBtn = Button(this).apply {
-            text = "CONTINUAR"
+        inGameMenuStatusText = TextView(ctx).apply {
+            text = "● Jogo pausado"
             textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFFFFFF.toInt())
-            background = makeRoundedBg(0xFF059669.toInt(), 0xAA6EE7B7.toInt(), 10f, 1.5f)
-            setPadding((16 * d).toInt(), (8 * d).toInt(), (16 * d).toInt(), (8 * d).toInt())
-            setOnClickListener { closeInGameMenu() }
+            typeface = Typeface.MONOSPACE
+            setTextColor(UiTheme.SECONDARY)
+            setPadding(UiTheme.dp(ctx, 12f), 0, 0, 0)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
-        headerRow.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        headerRow.addView(continueBtn)
-        card.addView(headerRow)
-
-        inGameMenuStatusText = TextView(this).apply {
-            text = "Jogo pausado"
-            textSize = 12f
-            setTextColor(0xFF93C5FD.toInt())
-            setPadding(0, 0, 0, (10 * d).toInt())
+        val hdrLeft = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        card.addView(inGameMenuStatusText)
+        hdrLeft.addView(title)
+        hdrLeft.addView(inGameMenuStatusText)
 
-        val scroll = ScrollView(this)
-        val content = LinearLayout(this).apply {
+        val exitLauncherBtn = UiTheme.makeActionBtn(
+            ctx, "Voltar ao Launcher",
+            fillColor = UiTheme.ERROR_CONTAINER, textColor = UiTheme.ON_ERROR_CONTAINER,
+            strokeColor = 0, radiusDp = 8f, padHDp = 14f, padVDp = 9f, textSizeSp = 12f
+        ) { exitGameToLauncher(openSettings = false) }
+
+        header.addView(hdrLeft, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(exitLauncherBtn)
+        card.addView(header)
+        card.addView(UiTheme.divider(ctx))
+
+        // 2-column body
+        val body = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, UiTheme.dp(ctx, 14f), 0, 0)
+        }
+
+        // Left column: big emerald Continuar + Estados salvos
+        val leftCol = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
         }
+        val continueCard = UiTheme.makeActionBtn(
+            ctx, "▶   Continuar jogo",
+            fillColor = UiTheme.TERTIARY_CONTAINER, textColor = UiTheme.ON_TERTIARY_CONTAINER,
+            strokeColor = 0, radiusDp = 10f, padHDp = 16f, padVDp = 20f, textSizeSp = 15.5f
+        ) { closeInGameMenu() }
+        leftCol.addView(
+            continueCard,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, UiTheme.dp(ctx, 118f))
+        )
 
-        // Save State row (Slots 1-3)
-        val saveRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, (4 * d).toInt(), 0, (4 * d).toInt())
-        }
-        val saveLabel = TextView(this).apply {
-            text = "Salvar estado"
-            textSize = 13f
-            setTextColor(0xFFE2E8F0.toInt())
-        }
-        saveRow.addView(saveLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        for (slot in 1..3) {
-            val btn = Button(this).apply {
-                text = "Slot $slot"
-                textSize = 12f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(0xFFFFFFFF.toInt())
-                background = makeRoundedBg(0xFF1D4ED8.toInt(), 0x8893C5FD.toInt(), 8f, 1.2f)
-                setPadding((12 * d).toInt(), (6 * d).toInt(), (12 * d).toInt(), (6 * d).toInt())
-                setOnClickListener {
-                    if (nativeSaveState(slot)) {
-                        inGameMenuStatusText.text = "Estado salvo no Slot $slot!"
-                        refreshInGameMenuState(forceOccupiedSlot = slot)
-                    } else {
-                        inGameMenuStatusText.text = "Não foi possível salvar no Slot $slot."
-                    }
-                }
-            }
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { if (slot > 1) leftMargin = (6 * d).toInt() }
-            saveRow.addView(btn, lp)
-        }
-        content.addView(saveRow)
-
-        // Load State row (Slots 1-3)
-        val loadRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, (4 * d).toInt(), 0, (8 * d).toInt())
-        }
-        val loadLabel = TextView(this).apply {
-            text = "Carregar estado"
-            textSize = 13f
-            setTextColor(0xFFE2E8F0.toInt())
-        }
-        loadRow.addView(loadLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        loadSlotButtons.clear()
-        for (slot in 1..3) {
-            val btn = Button(this).apply {
-                text = "Slot $slot"
-                textSize = 12f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(0xFFFFFFFF.toInt())
-                background = makeRoundedBg(0xFF16274D.toInt(), 0x553B82F6, 8f, 1.2f)
-                setPadding((12 * d).toInt(), (6 * d).toInt(), (12 * d).toInt(), (6 * d).toInt())
-                setOnClickListener {
-                    if (nativeLoadState(slot)) {
-                        inGameMenuOverlay.visibility = View.GONE
-                        hideSystemUI()
-                        if (gameStarted) nativeSetPaused(false)
-                    } else {
-                        inGameMenuStatusText.text = "Slot $slot está vazio."
-                    }
-                }
-            }
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { if (slot > 1) leftMargin = (6 * d).toInt() }
-            loadRow.addView(btn, lp)
-            loadSlotButtons.add(btn)
-        }
-        content.addView(loadRow)
-
-        // Controls row: toggle visibility + edit layout
-        val controlsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        inGameMenuToggleTouchBtn = Button(this).apply {
-            text = "OCULTAR CONTROLES"
+        val statesCaption = TextView(ctx).apply {
+            text = "Estados salvos"
             textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFE2E8F0.toInt())
-            background = makeRoundedBg(0xFF1E293B.toInt(), 0x8864748B.toInt(), 10f, 1.2f)
-            setPadding((12 * d).toInt(), (9 * d).toInt(), (12 * d).toInt(), (9 * d).toInt())
-            setOnClickListener {
-                setTouchOverlayVisible(!touchVisible)
-                refreshInGameMenuState()
-            }
+            setTextColor(UiTheme.ON_SURFACE_VARIANT)
+            setPadding(0, UiTheme.dp(ctx, 10f), 0, UiTheme.dp(ctx, 6f))
         }
-        val editControlsInGameBtn = Button(this).apply {
-            text = "EDITAR BOTÕES"
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFE2E8F0.toInt())
-            background = makeRoundedBg(0xFF1E293B.toInt(), 0x8864748B.toInt(), 10f, 1.2f)
-            setPadding((12 * d).toInt(), (9 * d).toInt(), (12 * d).toInt(), (9 * d).toInt())
-            setOnClickListener {
-                enterControlLayoutEditor(fromGame = true)
-            }
-        }
-        controlsRow.addView(
-            inGameMenuToggleTouchBtn,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        controlsRow.addView(
-            editControlsInGameBtn,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = (10 * d).toInt()
-            }
-        )
-        content.addView(
-            controlsRow,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (4 * d).toInt() }
-        )
+        leftCol.addView(statesCaption)
 
-        // Bottom actions: Configurações / Voltar ao Launcher
-        val bottomRow = LinearLayout(this).apply {
+        val stateBtnsRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
         }
-        val settingsExitBtn = Button(this).apply {
-            text = "CONFIGURAÇÕES"
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFFFFFF.toInt())
-            background = makeRoundedBg(0xFF1D4ED8.toInt(), 0x8893C5FD.toInt(), 10f, 1.2f)
-            setPadding((14 * d).toInt(), (9 * d).toInt(), (14 * d).toInt(), (9 * d).toInt())
-            setOnClickListener { exitGameToLauncher(openSettings = true) }
-        }
-        val launcherExitBtn = Button(this).apply {
-            text = "VOLTAR AO LAUNCHER"
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFCA5A5.toInt())
-            background = makeRoundedBg(0xFF451A1A.toInt(), 0x99EF4444.toInt(), 10f, 1.2f)
-            setPadding((14 * d).toInt(), (9 * d).toInt(), (14 * d).toInt(), (9 * d).toInt())
-            setOnClickListener { exitGameToLauncher(openSettings = false) }
-        }
-        bottomRow.addView(
-            settingsExitBtn,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        bottomRow.addView(
-            launcherExitBtn,
+        val saveBtn = UiTheme.makeActionBtn(
+            ctx, "Salvar estado",
+            fillColor = UiTheme.SECONDARY_CONTAINER, textColor = UiTheme.ON_SECONDARY_CONTAINER,
+            strokeColor = 0, radiusDp = 8f, padHDp = 10f, padVDp = 10f, textSizeSp = 12.5f
+        ) { openStateSlotsOverlay(saveMode = true) }
+        val loadBtn = UiTheme.makeActionBtn(
+            ctx, "Carregar",
+            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 10f, padVDp = 10f, textSizeSp = 12.5f
+        ) { openStateSlotsOverlay(saveMode = false) }
+        stateBtnsRow.addView(saveBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        stateBtnsRow.addView(
+            loadBtn,
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = (10 * d).toInt()
+                leftMargin = UiTheme.dp(ctx, 8f)
             }
         )
-        content.addView(
-            bottomRow,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (10 * d).toInt() }
+        leftCol.addView(stateBtnsRow)
+
+        // Right column: Ajustes rápidos stacked list
+        val rightCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        rightCol.addView(TextView(ctx).apply {
+            text = "Ajustes rápidos"
+            textSize = 11.5f
+            setTextColor(UiTheme.ON_SURFACE_VARIANT)
+            setPadding(0, 0, 0, UiTheme.dp(ctx, 8f))
+        })
+
+        fun makeQuickListItem(initialLabel: String, onClick: () -> Unit): Pair<LinearLayout, TextView> {
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = UiTheme.rounded(ctx, UiTheme.SURFACE_CONTAINER, UiTheme.OUTLINE_VARIANT, 10f, 1f)
+                setPadding(UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 14f))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { onClick() }
+            }
+            val labelTv = TextView(ctx).apply {
+                text = initialLabel
+                textSize = 13.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiTheme.ON_SURFACE)
+            }
+            val chevron = TextView(ctx).apply {
+                text = "›"
+                textSize = 18f
+                setTextColor(UiTheme.OUTLINE)
+            }
+            row.addView(labelTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(chevron)
+            return row to labelTv
+        }
+
+        val (toggleRow, toggleTv) = makeQuickListItem("Ocultar controles") {
+            setTouchOverlayVisible(!touchVisible)
+            refreshInGameMenuState()
+        }
+        inGameMenuToggleTouchLabel = toggleTv
+        val (editRow, _) = makeQuickListItem("Editar botões") {
+            enterControlLayoutEditor(fromGame = true)
+        }
+        val (cfgRow, _) = makeQuickListItem("Configurações") {
+            exitGameToLauncher(openSettings = true)
+        }
+
+        rightCol.addView(toggleRow)
+        rightCol.addView(
+            editRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = UiTheme.dp(ctx, 8f)
+            }
+        )
+        rightCol.addView(
+            cfgRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = UiTheme.dp(ctx, 8f)
+            }
         )
 
-        scroll.addView(content)
-        card.addView(
-            scroll,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+        body.addView(leftCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.92f))
+        body.addView(
+            rightCol,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.08f).apply {
+                leftMargin = UiTheme.dp(ctx, 14f)
+            }
         )
+        card.addView(body)
 
         backdrop.addView(
             card,
-            FrameLayout.LayoutParams(
-                (480 * d).toInt(),
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            ).apply {
-                topMargin = (12 * d).toInt()
-                bottomMargin = (12 * d).toInt()
-            }
+            FrameLayout.LayoutParams(UiTheme.dp(ctx, 620f), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         )
         return backdrop
     }
 
-    private fun refreshInGameMenuState(forceOccupiedSlot: Int = -1) {
-        inGameMenuToggleTouchBtn.text = if (touchVisible) {
-            "OCULTAR CONTROLES"
-        } else {
-            "MOSTRAR CONTROLES"
+    // -------------------------------------------------------------------------
+    // 4 & 5. SALVAR / CARREGAR ESTADO (3 SLOTS COM MINIATURA)
+    // -------------------------------------------------------------------------
+    private fun getStateThumbFile(slot: Int): File {
+        val extDir = getExternalFilesDir(null) ?: filesDir
+        val dir = File(extDir, "user/StateSaves").apply { mkdirs() }
+        return File(dir, "slot_${slot}.jpg")
+    }
+
+    private fun captureGameThumbnail(onDone: (Bitmap?) -> Unit) {
+        if (!surfaceReady || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            onDone(null)
+            return
         }
-        for (i in loadSlotButtons.indices) {
-            val slot = i + 1
-            val hasState = (slot == forceOccupiedSlot) || nativeHasSaveState(slot)
-            val btn = loadSlotButtons[i]
-            btn.isEnabled = hasState
-            btn.alpha = if (hasState) 1.0f else 0.4f
-            btn.background = if (hasState) {
-                makeRoundedBg(0xFF0F766E.toInt(), 0xAA5EEAD4.toInt(), 8f, 1.2f)
-            } else {
-                makeRoundedBg(0xFF16274D.toInt(), 0x553B82F6, 8f, 1.2f)
+        try {
+            val bmp = Bitmap.createBitmap(384, 216, Bitmap.Config.ARGB_8888)
+            PixelCopy.request(surfaceView, bmp, { result ->
+                if (result == PixelCopy.SUCCESS) {
+                    onDone(bmp)
+                } else {
+                    bmp.recycle()
+                    onDone(null)
+                }
+            }, telemetryHandler)
+        } catch (e: Exception) {
+            Log.w(TAG, "PixelCopy thumbnail failed: ${e.message}")
+            onDone(null)
+        }
+    }
+
+    private fun saveThumbnailToDisk(slot: Int, bmp: Bitmap?) {
+        if (bmp == null || bmp.isRecycled) return
+        val copy = bmp.copy(Bitmap.Config.ARGB_8888, false) ?: return
+        val outFile = getStateThumbFile(slot)
+        thread(name = "SaveThumbThread") {
+            try {
+                FileOutputStream(outFile).use { fos ->
+                    copy.compress(Bitmap.CompressFormat.JPEG, 85, fos)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to write slot $slot thumbnail: ${e.message}")
+            } finally {
+                copy.recycle()
             }
         }
     }
 
-    private fun openInGameMenu() {
-        if (!gameStarted || isStopping) return
-        nativeSetPaused(true)
-        inGameMenuStatusText.text = "Jogo pausado"
+    private fun buildStateSlotsOverlay(): FrameLayout {
+        val ctx = this
+        val backdrop = FrameLayout(ctx).apply {
+            setBackgroundColor(UiTheme.BACKDROP)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { closeStateSlotsToMenu() }
+        }
+
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE, UiTheme.OUTLINE_VARIANT, 14f, 1f)
+            setPadding(UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 18f))
+            isClickable = true
+        }
+
+        val header = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, UiTheme.dp(ctx, 10f))
+        }
+        stateSlotsTitleText = TextView(ctx).apply {
+            text = "Salvar estado"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+        }
+        val backBtn = UiTheme.makeActionBtn(
+            ctx, "Voltar",
+            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 16f, padVDp = 8f, textSizeSp = 12f
+        ) { closeStateSlotsToMenu() }
+        val resumeBtn = UiTheme.makeActionBtn(
+            ctx, "Continuar",
+            fillColor = UiTheme.TERTIARY_CONTAINER, textColor = UiTheme.ON_TERTIARY_CONTAINER,
+            strokeColor = 0, radiusDp = 8f, padHDp = 16f, padVDp = 8f, textSizeSp = 12f
+        ) { closeInGameMenu() }
+
+        header.addView(stateSlotsTitleText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(backBtn)
+        header.addView(
+            resumeBtn,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = UiTheme.dp(ctx, 8f)
+            }
+        )
+        card.addView(header)
+
+        // Status banner strip
+        stateSlotsBannerBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 8f, 1f)
+            setPadding(UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 8f), UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 8f))
+        }
+        stateSlotsStatusText = TextView(ctx).apply {
+            text = "Escolha um slot."
+            textSize = 12f
+            setTextColor(UiTheme.ON_SURFACE)
+        }
+        stateSlotsBannerBox.addView(stateSlotsStatusText)
+        card.addView(
+            stateSlotsBannerBox,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = UiTheme.dp(ctx, 14f)
+            }
+        )
+
+        // 3 horizontal slot cards
+        val slotsRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        stateSlotCards.clear()
+        for (slot in 1..3) {
+            val slotCard = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 10f, 1.2f)
+                setPadding(UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 10f))
+                isClickable = true
+                isFocusable = true
+            }
+
+            val thumbBox = FrameLayout(ctx).apply {
+                background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOWEST, UiTheme.OUTLINE_VARIANT, 8f, 1f, dashed = true)
+            }
+            val thumbImg = ImageView(ctx).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+            }
+            val emptyLbl = TextView(ctx).apply {
+                text = "Vazio"
+                textSize = 12f
+                setTextColor(UiTheme.OUTLINE)
+                gravity = Gravity.CENTER
+            }
+            thumbBox.addView(
+                thumbImg,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            )
+            thumbBox.addView(
+                emptyLbl,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            )
+            slotCard.addView(
+                thumbBox,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, UiTheme.dp(ctx, 102f))
+            )
+
+            val metaRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, UiTheme.dp(ctx, 10f), 0, UiTheme.dp(ctx, 2f))
+            }
+            val titleLbl = TextView(ctx).apply {
+                text = "Slot $slot"
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiTheme.ON_SURFACE)
+            }
+            val badgeLbl = TextView(ctx).apply {
+                text = ""
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiTheme.TERTIARY)
+            }
+            metaRow.addView(titleLbl, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            metaRow.addView(badgeLbl)
+            slotCard.addView(metaRow)
+
+            val timeLbl = TextView(ctx).apply {
+                text = "Sem save"
+                textSize = 11.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(UiTheme.ON_SURFACE_VARIANT)
+            }
+            val hintLbl = TextView(ctx).apply {
+                text = ""
+                textSize = 11f
+                setTextColor(UiTheme.SECONDARY)
+                setPadding(0, UiTheme.dp(ctx, 6f), 0, 0)
+            }
+            slotCard.addView(timeLbl)
+            slotCard.addView(hintLbl)
+
+            slotCard.setOnClickListener { onStateSlotClicked(slot) }
+
+            slotsRow.addView(
+                slotCard,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (slot > 1) leftMargin = UiTheme.dp(ctx, 12f)
+                }
+            )
+            stateSlotCards.add(
+                StateSlotCardViews(slot, slotCard, thumbBox, thumbImg, emptyLbl, titleLbl, badgeLbl, timeLbl, hintLbl)
+            )
+        }
+        card.addView(slotsRow)
+
+        backdrop.addView(
+            card,
+            FrameLayout.LayoutParams(UiTheme.dp(ctx, 650f), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        )
+        return backdrop
+    }
+
+    private fun openStateSlotsOverlay(saveMode: Boolean) {
+        stateSlotsSaveMode = saveMode
+        inGameMenuOverlay.visibility = View.GONE
+        stateSlotsTitleText.text = if (saveMode) "Salvar estado" else "Carregar estado"
+        stateSlotsBannerBox.background = UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 8f, 1f)
+        stateSlotsStatusText.text = if (saveMode) {
+            "Toque em um slot para salvar o momento atual com prévia."
+        } else {
+            "Toque em um slot salvo para carregar."
+        }
+        stateSlotsStatusText.setTextColor(UiTheme.ON_SURFACE)
+        refreshStateSlotsUI()
+        stateSlotsOverlay.visibility = View.VISIBLE
+    }
+
+    private fun closeStateSlotsToMenu() {
+        stateSlotsOverlay.visibility = View.GONE
         refreshInGameMenuState()
         inGameMenuOverlay.visibility = View.VISIBLE
     }
 
+    private fun refreshStateSlotsUI(justSavedSlot: Int = -1, justSavedThumb: Bitmap? = null) {
+        val fmt = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
+        for (card in stateSlotCards) {
+            val slot = card.slot
+            val hasState = (slot == justSavedSlot) || nativeHasSaveState(slot)
+            val thumbFile = getStateThumbFile(slot)
+
+            var bmp: Bitmap? = null
+            if (slot == justSavedSlot && justSavedThumb != null && !justSavedThumb.isRecycled) {
+                bmp = justSavedThumb
+            } else if (hasState && thumbFile.exists()) {
+                try {
+                    bmp = BitmapFactory.decodeFile(thumbFile.absolutePath)
+                } catch (_: Exception) {
+                }
+            }
+
+            if (bmp != null) {
+                card.thumbImage.setImageBitmap(bmp)
+                card.thumbImage.visibility = View.VISIBLE
+                card.emptyLabel.visibility = View.GONE
+                card.thumbBox.background = UiTheme.rounded(this, UiTheme.SURFACE_LOWEST, UiTheme.OUTLINE_VARIANT, 8f, 1f)
+            } else {
+                card.thumbImage.setImageDrawable(null)
+                card.thumbImage.visibility = View.GONE
+                card.emptyLabel.visibility = View.VISIBLE
+                card.emptyLabel.text = if (hasState) "Salvo\n(sem prévia)" else "Vazio"
+                card.thumbBox.background = UiTheme.rounded(this, UiTheme.SURFACE_LOWEST, UiTheme.OUTLINE_VARIANT, 8f, 1f, dashed = !hasState)
+            }
+
+            card.timeLabel.text = when {
+                slot == justSavedSlot -> fmt.format(Date())
+                hasState && thumbFile.exists() -> fmt.format(Date(thumbFile.lastModified()))
+                hasState -> "Estado salvo"
+                else -> "Sem save"
+            }
+
+            if (stateSlotsSaveMode) {
+                card.container.isEnabled = true
+                card.container.alpha = 1.0f
+                card.badgeLabel.text = if (hasState) "Salvo" else ""
+                card.hintLabel.text = if (hasState) "Toque para sobrescrever" else "Toque para salvar aqui"
+                card.hintLabel.setTextColor(if (hasState) UiTheme.ON_SURFACE_VARIANT else UiTheme.SECONDARY)
+                card.container.background = if (hasState) {
+                    UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.SECONDARY, 10f, 1.5f)
+                } else {
+                    UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 10f, 1f)
+                }
+            } else {
+                card.container.isEnabled = hasState
+                card.container.alpha = if (hasState) 1.0f else 0.45f
+                card.badgeLabel.text = if (hasState) "Disponível" else ""
+                card.hintLabel.text = if (hasState) "Toque para retomar deste ponto" else ""
+                card.hintLabel.setTextColor(UiTheme.TERTIARY)
+                card.container.background = if (hasState) {
+                    UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.TERTIARY, 10f, 1.5f)
+                } else {
+                    UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 10f, 1f)
+                }
+            }
+        }
+    }
+
+    private fun onStateSlotClicked(slot: Int) {
+        if (stateSlotsSaveMode) {
+            if (!nativeSaveState(slot)) {
+                stateSlotsStatusText.text = "Não foi possível salvar no Slot $slot."
+                return
+            }
+            stateSlotsBannerBox.background = UiTheme.rounded(this, 0x33006C45, UiTheme.TERTIARY, 8f, 1.2f)
+            stateSlotsStatusText.setTextColor(UiTheme.ON_SURFACE)
+            val thumb = pendingStateThumbnail
+            if (thumb != null && !thumb.isRecycled) {
+                saveThumbnailToDisk(slot, thumb)
+                stateSlotsStatusText.text = "✓  Estado e imagem salvos no Slot $slot!"
+                refreshStateSlotsUI(justSavedSlot = slot, justSavedThumb = thumb)
+            } else {
+                stateSlotsStatusText.text = "✓  Estado salvo no Slot $slot!"
+                refreshStateSlotsUI(justSavedSlot = slot)
+                captureGameThumbnail { fresh ->
+                    if (fresh != null) {
+                        pendingStateThumbnail = fresh
+                        saveThumbnailToDisk(slot, fresh)
+                        refreshStateSlotsUI(justSavedSlot = slot, justSavedThumb = fresh)
+                    }
+                }
+            }
+        } else {
+            if (nativeLoadState(slot)) {
+                closeInGameMenu()
+            } else {
+                stateSlotsStatusText.text = "Slot $slot está vazio."
+            }
+        }
+    }
+
+    private fun refreshInGameMenuState() {
+        inGameMenuToggleTouchLabel.text = if (touchVisible) "Ocultar controles" else "Mostrar controles"
+        val gameName = selectedGameFile?.name ?: ""
+        inGameMenuStatusText.text = if (gameName.isNotEmpty()) "● Jogo pausado • $gameName" else "● Jogo pausado"
+    }
+
+    private fun openInGameMenu() {
+        if (!gameStarted || isStopping) return
+        captureGameThumbnail { bmp ->
+            if (bmp != null) pendingStateThumbnail = bmp
+        }
+        nativeSetPaused(true)
+        refreshInGameMenuState()
+        stateSlotsOverlay.visibility = View.GONE
+        inGameMenuOverlay.visibility = View.VISIBLE
+    }
+
     private fun closeInGameMenu() {
+        stateSlotsOverlay.visibility = View.GONE
         inGameMenuOverlay.visibility = View.GONE
         hideSystemUI()
         if (gameStarted && !isStopping) {
@@ -1187,6 +1815,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         isStopping = true
         telemetryHandler.removeCallbacks(telemetryRunnable)
         stopAdpfSession()
+        stateSlotsOverlay.visibility = View.GONE
         inGameMenuOverlay.visibility = View.GONE
         touchOverlay.visibility = View.GONE
         inGameSettingsBtn.visibility = View.GONE
@@ -1202,7 +1831,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         thread(name = "StopGameThread") {
             nativeStopGame()
             runOnUiThread {
-                // Replace SurfaceView so Android allocates a fresh ANativeWindow (safe for Vulkan <-> OpenGL ES switch).
                 val oldSurface = surfaceView
                 oldSurface.holder.removeCallback(this)
                 surfaceReady = false
@@ -1227,9 +1855,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 exportSavesBtn.isEnabled = true
                 importSavesBtn.isEnabled = true
                 updateLauncherUI()
-                if (openSettings) {
-                    settingsOverlay.visibility = View.VISIBLE
-                }
+                if (openSettings) openSettingsOverlay()
                 hideSystemUI()
             }
         }
@@ -1237,12 +1863,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun updateLauncherUI() {
         val f = selectedGameFile
+        launcherHeaderBadge.text = formatHeaderBadge()
         if (isCopying) {
             pickGameBtn.isEnabled = false
             exportSavesBtn.isEnabled = false
             importSavesBtn.isEnabled = false
             runGameBtn.isEnabled = false
-            runGameBtn.alpha = 0.45f
+            runGameBtn.alpha = 0.4f
             copyProgressBar.visibility = View.VISIBLE
             return
         }
@@ -1250,23 +1877,34 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         pickGameBtn.isEnabled = true
         exportSavesBtn.isEnabled = true
         importSavesBtn.isEnabled = true
+
         if (f != null && f.exists()) {
             val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             val savedLabel = prefs.getString(KEY_GAME_SOURCE_LABEL, null)
             val routeLabel = if (!savedLabel.isNullOrEmpty()) savedLabel else f.absolutePath
-            val sizeMb = f.length() / (1024.0 * 1024.0)
-            gamePathText.text = "Rota salva: $routeLabel (%.1f MB)".format(sizeMb)
-            pickGameBtn.text = "TROCAR ISO / RVZ"
+            discStatusBadge.text = "● Disco pronto"
+            discStatusBadge.setTextColor(UiTheme.TERTIARY)
+            discFileNameText.text = f.name
+            discMetaText.text = formatDiscMeta(f)
+            gamePathText.text = routeLabel
+            pickGameBtn.text = "Trocar ISO / RVZ"
             runGameBtn.isEnabled = true
             runGameBtn.alpha = 1.0f
         } else {
-            gamePathText.text = "Nenhum arquivo selecionado. Toque em \"SELECIONAR ISO / RVZ\"."
-            pickGameBtn.text = "SELECIONAR ISO / RVZ"
+            discStatusBadge.text = "○ Nenhum disco selecionado"
+            discStatusBadge.setTextColor(UiTheme.OUTLINE)
+            discFileNameText.text = "Selecione sua imagem de disco"
+            discMetaText.text = formatDiscMeta(null)
+            gamePathText.text = "Toque em \"Selecionar ISO / RVZ\" para escolher seu arquivo."
+            pickGameBtn.text = "Selecionar ISO / RVZ"
             runGameBtn.isEnabled = false
-            runGameBtn.alpha = 0.45f
+            runGameBtn.alpha = 0.4f
         }
     }
 
+    // -------------------------------------------------------------------------
+    // FILE PICKER & SAVE BACKUP (.ZIP)
+    // -------------------------------------------------------------------------
     private fun openGamePicker() {
         val pickIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -1290,12 +1928,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 if (uri.authority == "com.android.externalstorage.documents") {
                     val parts = docId.split(":")
                     if (parts.size == 2) {
-                        val type = parts[0]
-                        val relPath = parts[1]
-                        val candidate = if (type.equals("primary", ignoreCase = true)) {
-                            File(Environment.getExternalStorageDirectory(), relPath)
+                        val candidate = if (parts[0].equals("primary", ignoreCase = true)) {
+                            File(Environment.getExternalStorageDirectory(), parts[1])
                         } else {
-                            File("/storage/$type/$relPath")
+                            File("/storage/${parts[0]}/${parts[1]}")
                         }
                         if (candidate.exists() && candidate.isFile && candidate.canRead()) {
                             return candidate.absolutePath
@@ -1320,8 +1956,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (DocumentsContract.isDocumentUri(this, uri) &&
             uri.authority == "com.android.externalstorage.documents"
         ) {
-            val docId = DocumentsContract.getDocumentId(uri)
-            val parts = docId.split(":")
+            val parts = DocumentsContract.getDocumentId(uri).split(":")
             if (parts.size == 2) return parts[1]
         }
         return displayName
@@ -1415,8 +2050,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         if (requestCode != REQ_PICK_GAME) return
         try {
-            val takeFlags = (data.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            if (takeFlags != 0) {
+            if ((data.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0) {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         } catch (_: Exception) {
@@ -1433,7 +2067,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val totalBytes = getFileSize(uri)
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
 
-        // 1) If URI points to a directly readable file path, save it and skip copying entirely.
         val directPath = resolveReadablePath(uri)
         if (directPath != null) {
             val directFile = File(directPath)
@@ -1445,7 +2078,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 .apply()
             selectedGameFile = directFile
             updateLauncherUI()
-            Log.i(TAG, "Saved direct readable route (no copy): $directPath")
             return
         }
 
@@ -1454,7 +2086,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val safeName = displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_")
         val destFile = File(gameDir, safeName)
 
-        // 2) If this exact URI or same-sized file is already stored in app files, reuse without copying.
         val savedUri = prefs.getString(KEY_GAME_URI, null)
         val savedPath = prefs.getString(KEY_GAME_PATH, null)
         val savedSize = prefs.getLong(KEY_GAME_SIZE, -1L)
@@ -1463,7 +2094,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             if (existing.exists() && (totalBytes <= 0 || existing.length() == totalBytes)) {
                 selectedGameFile = existing
                 updateLauncherUI()
-                Log.i(TAG, "Reusing already saved URI route without copying: $savedPath")
                 return
             }
         }
@@ -1476,7 +2106,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 .apply()
             selectedGameFile = destFile
             updateLauncherUI()
-            Log.i(TAG, "Reusing matching local game file without copying: ${destFile.absolutePath}")
             return
         }
         if (savedSize > 0 && savedSize == totalBytes && !savedPath.isNullOrEmpty()) {
@@ -1488,7 +2117,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     .apply()
                 selectedGameFile = existing
                 updateLauncherUI()
-                Log.i(TAG, "Reusing matching-size saved game without copying: ${existing.absolutePath}")
                 return
             }
         }
@@ -1567,6 +2195,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         gameStarted = true
+        stateSlotsOverlay.visibility = View.GONE
         inGameMenuOverlay.visibility = View.GONE
         settingsOverlay.visibility = View.GONE
         gamepadRemapOverlay.visibility = View.GONE
@@ -1591,24 +2220,37 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         nativeStartGame(gameFile.absolutePath)
     }
 
+    // -------------------------------------------------------------------------
+    // 6. HUD IN-GAME — Hardware Circular/Pill GameCube Touch Controls
+    // -------------------------------------------------------------------------
     private fun makeTouchButton(
         ctrlId: String,
         label: String,
         btnId: Int,
-        widthDp: Int = 58,
-        heightDp: Int = 58,
-        color: Int = 0x99202020.toInt()
+        widthDp: Int,
+        heightDp: Int,
+        fillColor: Int,
+        strokeColor: Int,
+        radiusDp: Float,
+        isCircle: Boolean = false,
+        textSizeSp: Float = 14f,
+        mono: Boolean = false
     ): TextView {
-        val density = resources.displayMetrics.density
-        return TextView(this).apply {
+        val ctx = this
+        return TextView(ctx).apply {
             text = label
-            textSize = 14f
+            textSize = textSizeSp
             gravity = Gravity.CENTER
-            setTextColor(0xFFFFFFFF.toInt())
-            background = makeRoundedBg(color, 0xCCFFFFFF.toInt(), 12f, 1.5f)
-            width = (widthDp * density).toInt()
-            height = (heightDp * density).toInt()
-            elevation = 8f * density
+            setTextColor(UiTheme.ON_SURFACE)
+            typeface = if (mono) Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) else Typeface.DEFAULT_BOLD
+            background = if (isCircle) {
+                UiTheme.circle(ctx, fillColor, strokeColor, 1.8f)
+            } else {
+                UiTheme.rounded(ctx, fillColor, strokeColor, radiusDp, 1.5f)
+            }
+            width = UiTheme.dp(ctx, widthDp.toFloat())
+            height = UiTheme.dp(ctx, heightDp.toFloat())
+            elevation = UiTheme.dpF(ctx, 6f)
             setOnTouchListener { v, event ->
                 if (isEditingControls) {
                     return@setOnTouchListener handleControlDrag(ctrlId, v, event)
@@ -1621,29 +2263,39 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_UP -> {
                         nativeSetButton(btnId, false)
-                        v.alpha = 0.8f
+                        v.alpha = 0.88f
                         true
                     }
                     else -> true
                 }
             }
-            alpha = 0.8f
+            alpha = 0.88f
         }
     }
 
     private inner class VirtualStickView(context: Context) : View(context) {
         private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x66202020
+            color = 0x99252022.toInt()
             style = Paint.Style.FILL
         }
         private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xCCFFFFFF.toInt()
+            color = 0xCC8E8286.toInt()
             style = Paint.Style.STROKE
             strokeWidth = 2f * resources.displayMetrics.density
         }
+        private val selectedRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = UiTheme.SECONDARY
+            style = Paint.Style.STROKE
+            strokeWidth = 3f * resources.displayMetrics.density
+        }
         private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xCCDDDDDD.toInt()
+            color = 0xDD3D383A.toInt()
             style = Paint.Style.FILL
+        }
+        private val knobStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xCCC9BEC2.toInt()
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f * resources.displayMetrics.density
         }
 
         private var activePointerId = MotionEvent.INVALID_POINTER_ID
@@ -1659,8 +2311,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             val maxMove = outerR - knobR * 0.6f
 
             canvas.drawCircle(cx, cy, outerR, basePaint)
-            canvas.drawCircle(cx, cy, outerR, ringPaint)
-            canvas.drawCircle(cx + stickX * maxMove, cy - stickY * maxMove, knobR, knobPaint)
+            val useSelected = isEditingControls && selectedControlId == ControlLayoutManager.CTRL_STICK
+            canvas.drawCircle(cx, cy, outerR, if (useSelected) selectedRingPaint else ringPaint)
+            val kx = cx + stickX * maxMove
+            val ky = cy - stickY * maxMove
+            canvas.drawCircle(kx, ky, knobR, knobPaint)
+            canvas.drawCircle(kx, ky, knobR, knobStrokePaint)
         }
 
         private fun updateFromPointer(px: Float, py: Float) {
@@ -1717,9 +2373,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val idx = event.findPointerIndex(activePointerId)
-                    if (idx >= 0) {
-                        updateFromPointer(event.getX(idx), event.getY(idx))
-                    }
+                    if (idx >= 0) updateFromPointer(event.getX(idx), event.getY(idx))
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -1727,10 +2381,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     return true
                 }
                 MotionEvent.ACTION_POINTER_UP -> {
-                    val idx = event.actionIndex
-                    if (event.getPointerId(idx) == activePointerId) {
-                        resetStick()
-                    }
+                    if (event.getPointerId(event.actionIndex) == activePointerId) resetStick()
                     return true
                 }
             }
@@ -1739,37 +2390,86 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun buildTouchOverlay(): FrameLayout {
-        val d = resources.displayMetrics.density
-        val overlay = FrameLayout(this)
+        val ctx = this
+        val overlay = FrameLayout(ctx)
         touchControlViews.clear()
 
         fun addAt(ctrlId: String, view: View, gravity: Int, mxDp: Int, myDp: Int, wDp: Int = 0, hDp: Int = 0) {
             val lp = FrameLayout.LayoutParams(
-                if (wDp > 0) (wDp * d).toInt() else FrameLayout.LayoutParams.WRAP_CONTENT,
-                if (hDp > 0) (hDp * d).toInt() else FrameLayout.LayoutParams.WRAP_CONTENT,
+                if (wDp > 0) UiTheme.dp(ctx, wDp.toFloat()) else FrameLayout.LayoutParams.WRAP_CONTENT,
+                if (hDp > 0) UiTheme.dp(ctx, hDp.toFloat()) else FrameLayout.LayoutParams.WRAP_CONTENT,
                 gravity
             ).apply {
                 when {
-                    (gravity and Gravity.START) == Gravity.START -> leftMargin = (mxDp * d).toInt()
-                    (gravity and Gravity.END) == Gravity.END -> rightMargin = (mxDp * d).toInt()
+                    (gravity and Gravity.START) == Gravity.START -> leftMargin = UiTheme.dp(ctx, mxDp.toFloat())
+                    (gravity and Gravity.END) == Gravity.END -> rightMargin = UiTheme.dp(ctx, mxDp.toFloat())
                 }
                 when {
-                    (gravity and Gravity.TOP) == Gravity.TOP -> topMargin = (myDp * d).toInt()
-                    (gravity and Gravity.BOTTOM) == Gravity.BOTTOM -> bottomMargin = (myDp * d).toInt()
+                    (gravity and Gravity.TOP) == Gravity.TOP -> topMargin = UiTheme.dp(ctx, myDp.toFloat())
+                    (gravity and Gravity.BOTTOM) == Gravity.BOTTOM -> bottomMargin = UiTheme.dp(ctx, myDp.toFloat())
                 }
             }
             touchControlViews[ctrlId] = view
             overlay.addView(view, lp)
         }
 
-        addAt(ControlLayoutManager.CTRL_STICK, VirtualStickView(this), Gravity.BOTTOM or Gravity.START, 26, 26, 168, 168)
-        addAt(ControlLayoutManager.CTRL_L, makeTouchButton(ControlLayoutManager.CTRL_L, "L (GC)", BTN_L, 86, 44, 0xAA0055AA.toInt()), Gravity.BOTTOM or Gravity.START, 24, 224)
-        addAt(ControlLayoutManager.CTRL_R, makeTouchButton(ControlLayoutManager.CTRL_R, "R (GD)", BTN_R, 86, 44, 0xAA0055AA.toInt()), Gravity.BOTTOM or Gravity.END, 24, 224)
-        addAt(ControlLayoutManager.CTRL_A, makeTouchButton(ControlLayoutManager.CTRL_A, "A", BTN_A, 66, 66, 0xAA008844.toInt()), Gravity.BOTTOM or Gravity.END, 84, 42)
-        addAt(ControlLayoutManager.CTRL_B, makeTouchButton(ControlLayoutManager.CTRL_B, "B", BTN_B, 56, 56, 0xAAAA2222.toInt()), Gravity.BOTTOM or Gravity.END, 160, 74)
-        addAt(ControlLayoutManager.CTRL_X, makeTouchButton(ControlLayoutManager.CTRL_X, "X", BTN_X, 54, 54, 0xAA333333.toInt()), Gravity.BOTTOM or Gravity.END, 22, 112)
-        addAt(ControlLayoutManager.CTRL_Y, makeTouchButton(ControlLayoutManager.CTRL_Y, "Y", BTN_Y, 54, 54, 0xAA333333.toInt()), Gravity.BOTTOM or Gravity.END, 92, 134)
-        addAt(ControlLayoutManager.CTRL_START, makeTouchButton(ControlLayoutManager.CTRL_START, "START", BTN_START, 76, 38, 0xAA333333.toInt()), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 20)
+        addAt(ControlLayoutManager.CTRL_STICK, VirtualStickView(ctx), Gravity.BOTTOM or Gravity.START, 24, 24, 166, 166)
+        addAt(
+            ControlLayoutManager.CTRL_L,
+            makeTouchButton(
+                ControlLayoutManager.CTRL_L, "L (GC)", BTN_L, 92, 42,
+                0xCC2E292B.toInt(), UiTheme.OUTLINE, 10f, mono = true, textSizeSp = 13f
+            ),
+            Gravity.TOP or Gravity.START, 20, 82
+        )
+        addAt(
+            ControlLayoutManager.CTRL_R,
+            makeTouchButton(
+                ControlLayoutManager.CTRL_R, "R (GD)", BTN_R, 92, 42,
+                0xCC2E292B.toInt(), UiTheme.OUTLINE, 10f, mono = true, textSizeSp = 13f
+            ),
+            Gravity.TOP or Gravity.END, 20, 82
+        )
+        addAt(
+            ControlLayoutManager.CTRL_A,
+            makeTouchButton(
+                ControlLayoutManager.CTRL_A, "A", BTN_A, 68, 68,
+                0xDD006C45.toInt(), UiTheme.TERTIARY, 999f, isCircle = true, textSizeSp = 18f
+            ),
+            Gravity.BOTTOM or Gravity.END, 66, 36
+        )
+        addAt(
+            ControlLayoutManager.CTRL_B,
+            makeTouchButton(
+                ControlLayoutManager.CTRL_B, "B", BTN_B, 54, 54,
+                0xDD93000A.toInt(), UiTheme.ERROR, 999f, isCircle = true, textSizeSp = 15f
+            ),
+            Gravity.BOTTOM or Gravity.END, 146, 44
+        )
+        addAt(
+            ControlLayoutManager.CTRL_Y,
+            makeTouchButton(
+                ControlLayoutManager.CTRL_Y, "Y", BTN_Y, 64, 40,
+                0xCC2E292B.toInt(), UiTheme.OUTLINE, 999f, textSizeSp = 14f
+            ),
+            Gravity.BOTTOM or Gravity.END, 76, 122
+        )
+        addAt(
+            ControlLayoutManager.CTRL_X,
+            makeTouchButton(
+                ControlLayoutManager.CTRL_X, "X", BTN_X, 42, 64,
+                0xCC2E292B.toInt(), UiTheme.OUTLINE, 999f, textSizeSp = 14f
+            ),
+            Gravity.BOTTOM or Gravity.END, 14, 78
+        )
+        addAt(
+            ControlLayoutManager.CTRL_START,
+            makeTouchButton(
+                ControlLayoutManager.CTRL_START, "START", BTN_START, 96, 38,
+                0xCC2E292B.toInt(), UiTheme.OUTLINE, 999f, mono = true, textSizeSp = 12f
+            ),
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 22
+        )
 
         applySavedControlLayout()
         return overlay
@@ -1778,6 +2478,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun applySavedControlLayout() {
         val d = resources.displayMetrics.density
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        ControlLayoutManager.migrateLayoutIfNeeded(prefs)
         for ((id, view) in touchControlViews) {
             val t = ControlLayoutManager.loadTransform(prefs, id)
             view.translationX = t.dxDp * d
@@ -1787,76 +2488,150 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun buildLayoutEditorBar(): LinearLayout {
-        val d = resources.displayMetrics.density
-        val bar = LinearLayout(this).apply {
+    // -------------------------------------------------------------------------
+    // 7. EDITOR VISUAL DE CONTROLES NA TELA
+    // -------------------------------------------------------------------------
+    private fun buildEditorControlsOverlay(): FrameLayout {
+        val ctx = this
+        val overlay = FrameLayout(ctx)
+
+        // Top-left pill: ● Botão A 100%  [-] [+] [⊞]
+        val leftPill = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = makeRoundedBg(0xEE0E2046.toInt(), 0xCC3B82F6.toInt(), 14f, 1.5f)
-            setPadding((14 * d).toInt(), (8 * d).toInt(), (14 * d).toInt(), (8 * d).toInt())
-            elevation = 16f * d
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 10f, 1f)
+            setPadding(UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 6f), UiTheme.dp(ctx, 8f), UiTheme.dp(ctx, 6f))
             isClickable = true
         }
-
-        editorStatusText = TextView(this).apply {
-            text = "Arraste os botões  •  Analógico: 100%"
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFFFFFF.toInt())
+        val dot = TextView(ctx).apply {
+            text = "● "
+            textSize = 11f
+            setTextColor(UiTheme.PRIMARY)
         }
-        bar.addView(editorStatusText)
-
-        fun makeBarBtn(label: String, bg: Int, stroke: Int, onClick: () -> Unit): Button {
-            return Button(this).apply {
-                text = label
-                textSize = 12f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(0xFFFFFFFF.toInt())
-                background = makeRoundedBg(bg, stroke, 8f, 1.2f)
-                setPadding((12 * d).toInt(), (6 * d).toInt(), (12 * d).toInt(), (6 * d).toInt())
-                minWidth = 0
-                minimumWidth = 0
-                minHeight = 0
-                minimumHeight = 0
-                setOnClickListener { onClick() }
+        editorCtrlNameText = TextView(ctx).apply {
+            text = "Analógico"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+        }
+        editorScaleText = TextView(ctx).apply {
+            text = "100%"
+            textSize = 12.5f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(UiTheme.SECONDARY)
+            setPadding(UiTheme.dp(ctx, 8f), 0, UiTheme.dp(ctx, 10f), 0)
+        }
+        val minusBtn = UiTheme.makeActionBtn(
+            ctx, "−", fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 0f, padVDp = 0f, textSizeSp = 16f
+        ) { adjustSelectedScale(-0.1f) }.apply {
+            layoutParams = LinearLayout.LayoutParams(UiTheme.dp(ctx, 36f), UiTheme.dp(ctx, 34f))
+        }
+        val plusBtn = UiTheme.makeActionBtn(
+            ctx, "+", fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 0f, padVDp = 0f, textSizeSp = 16f
+        ) { adjustSelectedScale(0.1f) }.apply {
+            layoutParams = LinearLayout.LayoutParams(UiTheme.dp(ctx, 36f), UiTheme.dp(ctx, 34f)).apply {
+                leftMargin = UiTheme.dp(ctx, 6f)
+            }
+        }
+        editorSnapBtn = UiTheme.makeActionBtn(
+            ctx, "⊞", fillColor = UiTheme.SECONDARY_CONTAINER, textColor = UiTheme.ON_SECONDARY_CONTAINER,
+            strokeColor = 0, radiusDp = 8f, padHDp = 0f, padVDp = 0f, textSizeSp = 15f
+        ) {
+            editorSnapToGrid = !editorSnapToGrid
+            editorGridView.showGrid = editorSnapToGrid
+            editorGridView.invalidate()
+            editorSnapBtn.background = if (editorSnapToGrid) {
+                UiTheme.rounded(ctx, UiTheme.SECONDARY_CONTAINER, 0, 8f, 0f)
+            } else {
+                UiTheme.rounded(ctx, UiTheme.SURFACE_HIGH, UiTheme.OUTLINE_VARIANT, 8f, 1f)
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(UiTheme.dp(ctx, 36f), UiTheme.dp(ctx, 34f)).apply {
+                leftMargin = UiTheme.dp(ctx, 6f)
             }
         }
 
-        val minusBtn = makeBarBtn("-", 0xFF1E293B.toInt(), 0x8893C5FD.toInt()) { adjustSelectedScale(-0.1f) }
-        val plusBtn = makeBarBtn("+", 0xFF1E293B.toInt(), 0x8893C5FD.toInt()) { adjustSelectedScale(0.1f) }
-        val resetBtn = makeBarBtn("RESETAR", 0xFF451A1A.toInt(), 0x99EF4444.toInt()) { resetControlLayout() }
-        val saveBtn = makeBarBtn("SALVAR", 0xFF059669.toInt(), 0xAA6EE7B7.toInt()) { exitControlLayoutEditor(save = true) }
+        leftPill.addView(dot)
+        leftPill.addView(editorCtrlNameText)
+        leftPill.addView(editorScaleText)
+        leftPill.addView(minusBtn)
+        leftPill.addView(plusBtn)
+        leftPill.addView(editorSnapBtn)
 
-        val gap = (8 * d).toInt()
-        bar.addView(minusBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = (12 * d).toInt() })
-        bar.addView(plusBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = gap })
-        bar.addView(resetBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = gap })
-        bar.addView(saveBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = gap })
-        return bar
+        overlay.addView(
+            leftPill,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            ).apply {
+                setMargins(UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 12f), 0, 0)
+            }
+        )
+
+        // Top-right pills: Restaurar + ✓ Salvar layout
+        val rightPills = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+        }
+        val resetBtn = UiTheme.makeActionBtn(
+            ctx, "Restaurar",
+            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 14f, padVDp = 9f, textSizeSp = 12.5f
+        ) { resetControlLayout() }
+        val saveBtn = UiTheme.makeActionBtn(
+            ctx, "✓  Salvar layout",
+            fillColor = UiTheme.PRIMARY, textColor = UiTheme.ON_PRIMARY,
+            strokeColor = 0, radiusDp = 8f, padHDp = 16f, padVDp = 9f, textSizeSp = 12.5f
+        ) { exitControlLayoutEditor(save = true) }
+
+        rightPills.addView(resetBtn)
+        rightPills.addView(
+            saveBtn,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = UiTheme.dp(ctx, 8f)
+            }
+        )
+        overlay.addView(
+            rightPills,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                setMargins(0, UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 16f), 0)
+            }
+        )
+
+        return overlay
     }
 
     private fun updateEditorStatus() {
         val view = touchControlViews[selectedControlId] ?: return
         val label = ControlLayoutManager.CONTROL_LABELS[selectedControlId] ?: selectedControlId
-        val pct = (view.scaleX * 100f).toInt()
-        editorStatusText.text = "Arraste para mover  •  $label: $pct%"
+        val pct = round(view.scaleX * 100f).toInt()
+        editorCtrlNameText.text = label
+        editorScaleText.text = "$pct%"
         for ((id, v) in touchControlViews) {
-            v.alpha = if (id == selectedControlId) 1.0f else 0.55f
+            v.alpha = if (id == selectedControlId) 1.0f else 0.52f
+            v.invalidate()
         }
     }
 
     private fun adjustSelectedScale(delta: Float) {
         val view = touchControlViews[selectedControlId] ?: return
         val next = (view.scaleX + delta).coerceIn(0.6f, 1.6f)
-        val rounded = kotlin.math.round(next * 10f) / 10f
+        val rounded = round(next * 10f) / 10f
         view.scaleX = rounded
         view.scaleY = rounded
         updateEditorStatus()
     }
 
     private fun resetControlLayout() {
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        ControlLayoutManager.resetAllTransforms(prefs)
+        ControlLayoutManager.resetAllTransforms(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
         applySavedControlLayout()
         updateEditorStatus()
     }
@@ -1873,10 +2648,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val dx = event.rawX - dragStartRawX
-                val dy = event.rawY - dragStartRawY
-                val nextTx = dragStartTx + dx
-                val nextTy = dragStartTy + dy
+                var nextTx = dragStartTx + (event.rawX - dragStartRawX)
+                var nextTy = dragStartTy + (event.rawY - dragStartRawY)
+                if (editorSnapToGrid) {
+                    val snapPx = 12f * resources.displayMetrics.density
+                    nextTx = round(nextTx / snapPx) * snapPx
+                    nextTy = round(nextTy / snapPx) * snapPx
+                }
                 val maxX = (touchOverlay.width.takeIf { it > 0 } ?: 2400).toFloat()
                 val maxY = (touchOverlay.height.takeIf { it > 0 } ?: 1080).toFloat()
                 val minTx = -view.left.toFloat()
@@ -1887,9 +2665,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 view.translationY = nextTy.coerceIn(minTy, maxTy)
                 return true
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                return true
-            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> return true
         }
         return true
     }
@@ -1900,15 +2676,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (fromGame) {
             inGameMenuOverlay.visibility = View.GONE
             inGameSettingsBtn.visibility = View.GONE
-            layoutEditorBackdrop.visibility = View.GONE
+            editorGridView.drawSolidBackdrop = false
         } else {
             settingsOverlay.visibility = View.GONE
             launcherScreen.visibility = View.GONE
-            layoutEditorBackdrop.visibility = View.VISIBLE
+            editorGridView.drawSolidBackdrop = true
         }
+        editorGridView.showGrid = editorSnapToGrid
+        editorGridView.visibility = View.VISIBLE
+        editorGridView.invalidate()
         touchOverlay.alpha = 1.0f
         touchOverlay.visibility = View.VISIBLE
-        layoutEditorBar.visibility = View.VISIBLE
+        editorControlsOverlay.visibility = View.VISIBLE
         selectedControlId = ControlLayoutManager.CTRL_STICK
         updateEditorStatus()
         hideSystemUI()
@@ -1930,18 +2709,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             applySavedControlLayout()
         }
         for ((_, view) in touchControlViews) {
-            view.alpha = 0.8f
+            view.alpha = 0.88f
+            view.invalidate()
         }
         isEditingControls = false
-        layoutEditorBar.visibility = View.GONE
-        layoutEditorBackdrop.visibility = View.GONE
+        editorControlsOverlay.visibility = View.GONE
+        editorGridView.visibility = View.GONE
         touchOverlay.alpha = prefOverlayOpacity / 100f
 
         if (editOpenedFromGame) {
             touchOverlay.visibility = if (touchVisible) View.VISIBLE else View.GONE
             inGameSettingsBtn.visibility = View.VISIBLE
             inGameMenuOverlay.visibility = View.VISIBLE
-            inGameMenuStatusText.text = if (save) "Layout dos controles salvo!" else "Jogo pausado"
+            if (save) inGameMenuStatusText.text = "● Layout dos controles salvo"
         } else {
             touchOverlay.visibility = View.GONE
             launcherScreen.visibility = View.VISIBLE
@@ -1950,72 +2730,75 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         hideSystemUI()
     }
 
+    // -------------------------------------------------------------------------
+    // 8. REMAPEAMENTO DE CONTROLE FÍSICO — 3×4 Hardware Grid
+    // -------------------------------------------------------------------------
     private fun buildGamepadRemapOverlay(): FrameLayout {
-        val d = resources.displayMetrics.density
-        val backdrop = FrameLayout(this).apply {
-            setBackgroundColor(0xCC040A18.toInt())
+        val ctx = this
+        val backdrop = FrameLayout(ctx).apply {
+            setBackgroundColor(UiTheme.SURFACE)
             isClickable = true
             isFocusable = true
-            setOnClickListener { closeGamepadRemapOverlay() }
         }
 
-        val card = LinearLayout(this).apply {
+        val shell = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = makeRoundedBg(0xFF0E2046.toInt(), 0x883B82F6.toInt(), 18f, 1.5f)
-            setPadding((22 * d).toInt(), (16 * d).toInt(), (22 * d).toInt(), (16 * d).toInt())
-            isClickable = true
         }
 
-        val header = LinearLayout(this).apply {
+        // Top Header
+        val header = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, (6 * d).toInt())
+            setBackgroundColor(UiTheme.SURFACE)
+            setPadding(UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 10f))
         }
-        val title = TextView(this).apply {
-            text = "Remapear controle físico"
-            textSize = 17f
+        val title = TextView(ctx).apply {
+            text = "Remapear controle"
+            textSize = 18f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(UiTheme.ON_SURFACE)
         }
-        val resetBtn = Button(this).apply {
-            text = "PADRÃO"
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFCA5A5.toInt())
-            background = makeRoundedBg(0xFF451A1A.toInt(), 0x99EF4444.toInt(), 9f, 1.2f)
-            setPadding((12 * d).toInt(), (6 * d).toInt(), (12 * d).toInt(), (6 * d).toInt())
-            setOnClickListener {
-                listeningRemapBtnId = null
-                ControlLayoutManager.resetGamepadBindings(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
-                reloadGamepadBindings()
-                refreshRemapUI()
-                remapStatusText.text = "Mapeamento restaurado para o padrão."
-            }
+        val resetBtn = UiTheme.makeActionBtn(
+            ctx, "Padrão",
+            fillColor = UiTheme.ERROR_CONTAINER, textColor = UiTheme.ON_ERROR_CONTAINER,
+            strokeColor = 0, radiusDp = 8f, padHDp = 14f, padVDp = 8f, textSizeSp = 12f
+        ) {
+            listeningRemapBtnId = null
+            ControlLayoutManager.resetGamepadBindings(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
+            reloadGamepadBindings()
+            refreshRemapUI()
+            remapStatusText.text = "Mapeamento restaurado para o padrão."
         }
-        val closeBtn = Button(this).apply {
-            text = "FECHAR"
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFFFFFF.toInt())
-            background = makeRoundedBg(0xFF1D4ED8.toInt(), 0x8893C5FD.toInt(), 9f, 1.2f)
-            setPadding((14 * d).toInt(), (6 * d).toInt(), (14 * d).toInt(), (6 * d).toInt())
-            setOnClickListener { closeGamepadRemapOverlay() }
-        }
+        val closeBtn = UiTheme.makeActionBtn(
+            ctx, "Fechar",
+            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 16f, padVDp = 8f, textSizeSp = 12f
+        ) { closeGamepadRemapOverlay() }
+
         header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(resetBtn)
         header.addView(
             closeBtn,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                leftMargin = (8 * d).toInt()
+                leftMargin = UiTheme.dp(ctx, 8f)
             }
         )
-        card.addView(header)
+        shell.addView(header)
+        shell.addView(UiTheme.divider(ctx))
 
-        remapStatusText = TextView(this).apply {
-            text = "Toque em um botão abaixo e pressione a tecla desejada no controle Bluetooth/USB."
-            textSize = 12f
-            setTextColor(0xFF93C5FD.toInt())
-            setPadding(0, 0, 0, (10 * d).toInt())
+        // Body
+        val body = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(UiTheme.BG)
+            setPadding(UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 14f))
+        }
+
+        remapBannerBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 8f, 1f)
+            setPadding(UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 10f))
+            isClickable = true
             setOnClickListener {
                 if (listeningRemapBtnId != null) {
                     listeningRemapBtnId = null
@@ -2023,91 +2806,108 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 }
             }
         }
-        card.addView(remapStatusText)
+        remapStatusText = TextView(ctx).apply {
+            text = "Toque em um botão abaixo e pressione a tecla desejada no controle Bluetooth/USB."
+            textSize = 12f
+            setTextColor(UiTheme.ON_SURFACE_VARIANT)
+        }
+        remapBannerBox.addView(remapStatusText)
+        body.addView(
+            remapBannerBox,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = UiTheme.dp(ctx, 14f)
+            }
+        )
 
-        val scroll = ScrollView(this)
-        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        remapButtons.clear()
+        val scroll = ScrollView(ctx)
+        val grid = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        remapCards.clear()
 
         val specs = ControlLayoutManager.GAMEPAD_SPECS
         var idx = 0
         while (idx < specs.size) {
-            val row = LinearLayout(this).apply {
+            val row = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, (3 * d).toInt(), 0, (3 * d).toInt())
+                setPadding(0, UiTheme.dp(ctx, 4f), 0, UiTheme.dp(ctx, 4f))
             }
-            for (col in 0..1) {
+            for (col in 0..2) {
                 val itemIdx = idx + col
                 if (itemIdx < specs.size) {
                     val spec = specs[itemIdx]
-                    val btn = Button(this).apply {
-                        textSize = 11.5f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(0xFFE2E8F0.toInt())
-                        background = makeRoundedBg(0xFF16274D.toInt(), 0x553B82F6, 9f, 1.2f)
-                        setPadding((12 * d).toInt(), (8 * d).toInt(), (12 * d).toInt(), (8 * d).toInt())
+                    val cell = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 8f, 1f)
+                        setPadding(UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 13f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 13f))
+                        isClickable = true
+                        isFocusable = true
                         setOnClickListener {
                             listeningRemapBtnId = spec.btnId
                             refreshRemapUI()
                         }
                     }
-                    remapButtons[spec.btnId] = btn
+                    val nameLbl = TextView(ctx).apply {
+                        text = spec.label
+                        textSize = 13f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(UiTheme.ON_SURFACE)
+                        maxLines = 1
+                    }
+                    val keyLbl = TextView(ctx).apply {
+                        text = ""
+                        textSize = 12f
+                        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                        setTextColor(UiTheme.SECONDARY)
+                        maxLines = 1
+                    }
+                    cell.addView(nameLbl, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                    cell.addView(keyLbl)
+                    remapCards[spec.btnId] = RemapCardViews(cell, nameLbl, keyLbl)
                     row.addView(
-                        btn,
+                        cell,
                         LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                            if (col == 1) leftMargin = (8 * d).toInt()
+                            if (col > 0) leftMargin = UiTheme.dp(ctx, 10f)
                         }
                     )
                 }
             }
             grid.addView(row)
-            idx += 2
+            idx += 3
         }
-
         scroll.addView(grid)
-        card.addView(
-            scroll,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
+        body.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
+        shell.addView(body, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         backdrop.addView(
-            card,
-            FrameLayout.LayoutParams(
-                (560 * d).toInt(),
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            ).apply {
-                topMargin = (14 * d).toInt()
-                bottomMargin = (14 * d).toInt()
-            }
+            shell,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         )
         return backdrop
     }
 
     private fun refreshRemapUI() {
         for (spec in ControlLayoutManager.GAMEPAD_SPECS) {
-            val btn = remapButtons[spec.btnId] ?: continue
+            val views = remapCards[spec.btnId] ?: continue
             val isListening = (listeningRemapBtnId == spec.btnId)
             val keyCode = gamepadBindings[spec.btnId] ?: spec.defaultKeyCode
             val keyName = ControlLayoutManager.formatKeyCode(keyCode)
-            btn.text = if (isListening) "${spec.label}  →  PRESSIONE..." else "${spec.label}  →  $keyName"
-            btn.background = if (isListening) {
-                makeRoundedBg(0xFFB45309.toInt(), 0xFFFDE68A.toInt(), 9f, 1.5f)
+            views.keyLabel.text = if (isListening) "PRESSIONE..." else keyName
+            views.keyLabel.setTextColor(if (isListening) UiTheme.ON_PRIMARY else UiTheme.SECONDARY)
+            views.container.background = if (isListening) {
+                UiTheme.rounded(this, UiTheme.PRIMARY_CONTAINER, UiTheme.PRIMARY, 8f, 1.5f)
             } else {
-                makeRoundedBg(0xFF16274D.toInt(), 0x553B82F6, 9f, 1.2f)
+                UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 8f, 1f)
             }
-            btn.setTextColor(if (isListening) 0xFFFFFFFF.toInt() else 0xFFE2E8F0.toInt())
         }
         val activeSpec = ControlLayoutManager.GAMEPAD_SPECS.find { it.btnId == listeningRemapBtnId }
         if (activeSpec != null) {
+            remapBannerBox.background = UiTheme.rounded(this, UiTheme.PRIMARY_CONTAINER, UiTheme.PRIMARY, 8f, 1.5f)
             remapStatusText.text = "Aguardando botão no controle físico para \"${activeSpec.label}\" (toque aqui para cancelar)..."
-            remapStatusText.setTextColor(0xFFFDE68A.toInt())
+            remapStatusText.setTextColor(UiTheme.ON_PRIMARY)
         } else {
+            remapBannerBox.background = UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 8f, 1f)
             remapStatusText.text = "Toque em um botão abaixo e pressione a tecla desejada no controle Bluetooth/USB."
-            remapStatusText.setTextColor(0xFF93C5FD.toInt())
+            remapStatusText.setTextColor(UiTheme.ON_SURFACE_VARIANT)
         }
     }
 
@@ -2123,6 +2923,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         gamepadRemapOverlay.visibility = View.GONE
     }
 
+    // -------------------------------------------------------------------------
+    // INPUT & LIFECYCLE
+    // -------------------------------------------------------------------------
     private fun mapKeyCodeToButton(keyCode: Int): Int? = gamepadKeyToButton[keyCode]
 
     private fun isGamepadEvent(event: InputDevice?): Boolean {
@@ -2154,13 +2957,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 if (kc != KeyEvent.KEYCODE_VOLUME_UP && kc != KeyEvent.KEYCODE_VOLUME_DOWN &&
                     kc != KeyEvent.KEYCODE_POWER
                 ) {
-                    val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                    ControlLayoutManager.saveGamepadBinding(prefs, targetBtnId, kc)
+                    ControlLayoutManager.saveGamepadBinding(getSharedPreferences(PREFS_NAME, MODE_PRIVATE), targetBtnId, kc)
                     reloadGamepadBindings()
                     val label = ControlLayoutManager.GAMEPAD_SPECS.find { it.btnId == targetBtnId }?.label ?: ""
                     listeningRemapBtnId = null
                     refreshRemapUI()
-                    remapStatusText.text = "Botão \"$label\" mapeado para ${ControlLayoutManager.formatKeyCode(kc)}!"
+                    remapStatusText.text = "✓  \"$label\" mapeado para ${ControlLayoutManager.formatKeyCode(kc)}"
+                    remapStatusText.setTextColor(UiTheme.TERTIARY)
                     return true
                 }
             } else if (event.action == KeyEvent.ACTION_UP) {
@@ -2183,7 +2986,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (gameStarted &&
+        if (gameStarted && !isEditingControls &&
             (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK &&
             event.action == MotionEvent.ACTION_MOVE
         ) {
@@ -2220,14 +3023,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             val f = File(savedPath)
             if (f.exists() && f.isFile) return f
         }
-        val candidates = listOf(
-            "game.rvz",
-            "game.iso",
-            "game.wbfs",
-            "sys/main.dol",
-            "main.dol"
-        )
-        for (c in candidates) {
+        for (c in listOf("game.rvz", "game.iso", "game.wbfs", "sys/main.dol", "main.dol")) {
             val f = File(gameDir, c)
             if (f.exists() && f.isFile) return f
         }
@@ -2244,7 +3040,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             marker.writeText("ok")
             Log.i(TAG, "Copied Dolphin Sys assets to ${targetSysDir.absolutePath}")
         } catch (e: Exception) {
-            Log.w(TAG, "Could not copy Sys assets (may use pushed Sys/): ${e.message}")
+            Log.w(TAG, "Could not copy Sys assets: ${e.message}")
         }
     }
 
@@ -2291,6 +3087,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             closeGamepadRemapOverlay()
             return
         }
+        if (::stateSlotsOverlay.isInitialized && stateSlotsOverlay.visibility == View.VISIBLE) {
+            closeStateSlotsToMenu()
+            return
+        }
         if (::inGameMenuOverlay.isInitialized && inGameMenuOverlay.visibility == View.VISIBLE) {
             closeInGameMenu()
             return
@@ -2314,7 +3114,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     override fun onResume() {
         super.onResume()
         hideSystemUI()
-        if (gameStarted) nativeSetPaused(false)
+        if (gameStarted &&
+            inGameMenuOverlay.visibility != View.VISIBLE &&
+            stateSlotsOverlay.visibility != View.VISIBLE &&
+            !isEditingControls
+        ) {
+            nativeSetPaused(false)
+        }
     }
 
     override fun onDestroy() {

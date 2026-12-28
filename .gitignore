@@ -33,5 +33,6 @@ android/app/build/
 android/app/src/main/jniLibs/
 android/app/src/main/assets/Sys/
 
-# Local editor settings
+# Local editor settings & design prototypes (local mockups only)
 .vscode/
+docs/prototipe/
