@@ -30,11 +30,11 @@ object SaveBackupManager {
             }
         }
         if (filesToPack.isEmpty()) {
-            error("Nenhum save encontrado para exportar ainda.")
+            error(AppStrings.tr("Nenhum save encontrado para exportar ainda.", "No save files found to export yet."))
         }
 
         val out = contentResolver.openOutputStream(destUri)
-            ?: error("Não foi possível abrir o arquivo de destino.")
+            ?: error(AppStrings.tr("Não foi possível abrir o arquivo de destino.", "Could not open destination file."))
         var count = 0
         ZipOutputStream(BufferedOutputStream(out)).use { zos ->
             val buf = ByteArray(64 * 1024)
@@ -60,7 +60,7 @@ object SaveBackupManager {
         userDir: File
     ): Result<Int> = runCatching {
         val inp = contentResolver.openInputStream(srcUri)
-            ?: error("Não foi possível abrir o arquivo .zip selecionado.")
+            ?: error(AppStrings.tr("Não foi possível abrir o arquivo .zip selecionado.", "Could not open selected .zip file."))
         val userCanonical = userDir.canonicalFile.path
         var count = 0
         val buf = ByteArray(64 * 1024)
@@ -100,7 +100,7 @@ object SaveBackupManager {
             }
         }
         if (count == 0) {
-            error("Nenhum arquivo de save válido encontrado dentro do .zip.")
+            error(AppStrings.tr("Nenhum arquivo de save válido encontrado dentro do .zip.", "No valid save files found inside the .zip."))
         }
         count
     }

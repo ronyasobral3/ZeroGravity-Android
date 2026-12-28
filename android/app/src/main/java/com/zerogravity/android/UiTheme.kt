@@ -356,6 +356,6 @@ class EditorGridView(context: Context) : View(context) {
         val r = 10f * resources.displayMetrics.density
         canvas.drawRoundRect(cx - gw / 2f, cy - gh / 2f, cx + gw / 2f, cy + gh / 2f, r, r, guideFillPaint)
         canvas.drawRoundRect(cx - gw / 2f, cy - gh / 2f, cx + gw / 2f, cy + gh / 2f, r, r, guideBorderPaint)
-        canvas.drawText("Área útil (16:9)", cx, cy + 4f * resources.displayMetrics.density, labelPaint)
+        canvas.drawText(AppStrings.tr("Área útil (16:9)", "Safe area (16:9)"), cx, cy + 4f * resources.displayMetrics.density, labelPaint)
     }
 }

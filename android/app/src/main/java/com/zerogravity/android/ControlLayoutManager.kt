@@ -37,19 +37,36 @@ object ControlLayoutManager {
         CTRL_START, CTRL_DPAD, CTRL_CSTICK
     )
 
-    val CONTROL_LABELS = mapOf(
-        CTRL_STICK to "Analógico",
-        CTRL_L to "L (GC)",
-        CTRL_R to "R (GD)",
-        CTRL_Z to "Botão Z",
-        CTRL_A to "Botão A",
-        CTRL_B to "Botão B",
-        CTRL_X to "Botão X",
-        CTRL_Y to "Botão Y",
-        CTRL_START to "START",
-        CTRL_DPAD to "D-Pad",
-        CTRL_CSTICK to "C-Stick"
-    )
+    fun controlLabel(id: String): String = when (id) {
+        CTRL_STICK -> AppStrings.tr("Analógico", "Analog Stick")
+        CTRL_L -> "L (GC)"
+        CTRL_R -> "R (GD)"
+        CTRL_Z -> AppStrings.tr("Botão Z", "Z Button")
+        CTRL_A -> AppStrings.tr("Botão A", "A Button")
+        CTRL_B -> AppStrings.tr("Botão B", "B Button")
+        CTRL_X -> AppStrings.tr("Botão X", "X Button")
+        CTRL_Y -> AppStrings.tr("Botão Y", "Y Button")
+        CTRL_START -> "START"
+        CTRL_DPAD -> "D-Pad"
+        CTRL_CSTICK -> "C-Stick"
+        else -> id
+    }
+
+    fun gamepadLabel(btnId: Int): String = when (btnId) {
+        0 -> AppStrings.tr("Botão A", "A Button")
+        1 -> AppStrings.tr("Botão B", "B Button")
+        2 -> AppStrings.tr("Botão X", "X Button")
+        3 -> AppStrings.tr("Botão Y", "Y Button")
+        6 -> "L (GC)"
+        7 -> "R (GD)"
+        5 -> "START"
+        4 -> "Z / Select"
+        8 -> AppStrings.tr("D-Pad Cima", "D-Pad Up")
+        9 -> AppStrings.tr("D-Pad Baixo", "D-Pad Down")
+        10 -> AppStrings.tr("D-Pad Esquerda", "D-Pad Left")
+        11 -> AppStrings.tr("D-Pad Direita", "D-Pad Right")
+        else -> "Btn $btnId"
+    }
 
     val GAMEPAD_SPECS = listOf(
         GamepadBindingSpec(0, "Botão A", KeyEvent.KEYCODE_BUTTON_A),
