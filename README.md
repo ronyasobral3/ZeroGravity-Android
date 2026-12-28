@@ -12,8 +12,8 @@ Launcher / frontend experimental dedicado para **Android ARM64** (`arm64-v8a`, A
 
 Baixe o APK mais recente na página de Releases:
 
-- **Pre-release atual:** [`v0.4.0`](https://github.com/ronyasobral3/ZeroGravity-Android/releases/tag/v0.4.0) (`ZeroGravity-Android-v0.4.0-arm64-v8a.apk`)
-- **SHA-256:** `6186C9479BF7038F0DE3979D2EE0F06470D6E533F366E02D5D79CCF8E9EEFD90`
+- **Pre-release atual:** [`v0.7.0`](https://github.com/ronyasobral3/ZeroGravity-Android/releases/tag/v0.7.0) (`ZeroGravity-Android-v0.7.0-arm64-v8a.apk`)
+- **SHA-256:** `7087C7FE6AE37D84CDE8108D2DC5A670D1CEC9D6E02707AFA1D7654FD159DB19`
 
 ## Status atual
 

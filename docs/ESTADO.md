@@ -3,9 +3,9 @@
 - Commit do SR-Source: 2255352843855fbf41644bbd3f01aa1be92c2ee3 (branch `android-mvp`)
 - Máquina (CPU, GPU, RAM): a preencher
 - Celular (modelo, chip, Android): 23117RA68G (emerald_global), MT6789 (mt6789), Android 16 (`arm64-v8a`)
-- Tarefa atual: **`v0.7.0` completa com leitura direta SAF Zero-Cópia (`ContentBridge`) + foco dedicado confirmado** — inclui UI **Electric Indigo & Carbon**, Save States visuais em 3 slots + Auto-Save, perfis de controle (padrão **GameCube puro**), Audio Stretching/volume/latência, perfis de precisão gráfica/shaders/anisotrópico, Fast-Forward `2x`, Reset, pílula de telemetria nativa, `Host_Error()` via JNI e abertura direta de `content://` sem duplicar 3+ GB
+- Tarefa atual: **Release `v0.7.0` publicada no GitHub** — UI **Electric Indigo & Carbon** bilíngue (**PT-BR / EN**), 3 slots visuais de Save State (`PixelCopy`) + Auto-Save síncrono, perfis de controle (padrão **GameCube puro**), aba **Áudio** (*Audio Stretching*, volume, latência), perfis de precisão gráfica/shaders/anisotrópico, Fast-Forward `2x`, Reset, pílula de telemetria nativa, `Host_Error()` via JNI, leitura direta SAF Zero-Cópia (`ContentBridge`) e blindagem de estabilidade (Bloco A)
 - Bloqueio atual: nenhum
-- Próximo passo: Compilar e validar APK `v0.7.0` no aparelho; depois decidir entre publicar a Release **`v0.7.0`** no GitHub e/ou refatorar `MainActivity.kt` em módulos menores
+- Próximo passo: Refatoração modular do `MainActivity.kt` (Bloco C) + `OnBackInvokedCallback` e `R8/ProGuard` (Bloco D)
 
 ## Tarefas
 | ID | Status | Log | Observações |
