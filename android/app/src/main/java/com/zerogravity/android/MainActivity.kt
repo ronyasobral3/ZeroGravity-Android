@@ -124,6 +124,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val hintLabel: TextView
     )
 
+    private data class SelectedGame(
+        val pathOrUri: String,
+        val displayName: String,
+        val sizeBytes: Long
+    ) {
+        val isContentUri: Boolean get() = pathOrUri.startsWith("content://")
+    }
+
     private data class RemapCardViews(
         val container: LinearLayout,
         val nameLabel: TextView,
@@ -197,7 +205,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var listeningRemapBtnId: Int? = null
     private val gamepadBindings = mutableMapOf<Int, Int>()
     private val gamepadKeyToButton = mutableMapOf<Int, Int>()
-    private var selectedGameFile: File? = null
+    private var selectedGame: SelectedGame? = null
+    private var selectedGameAvailable = false
+    private var gameBootTimestampMs = 0L
 
     private var prefGfxBackend = "Vulkan"
     private var prefEfbScale = 1
@@ -208,7 +218,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var prefVbiSkip = true
     private var prefGpuTexDecode = false
     private var prefAdpfEnabled = true
-    private var prefControllerProfile = 1   // 0=GC pure, 1=GC+Wiimote, 2=Classic
+    private var prefControllerProfile = 0   // 0=GC pure, 1=GC+Wiimote, 2=Classic
     private var prefAudioStretch = true
     private var prefAudioVolume = 100
     private var prefAudioLatencyMs = 60
@@ -268,6 +278,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeStopGame()
     private external fun nativeSetPaused(paused: Boolean)
     private external fun nativeSaveState(slot: Int): Boolean
+    private external fun nativeSaveStateSync(slot: Int): Boolean
+    private external fun nativeIsRunning(): Boolean
     private external fun nativeLoadState(slot: Int): Boolean
     private external fun nativeHasSaveState(slot: Int): Boolean
     private external fun nativeSetButton(buttonId: Int, pressed: Boolean)
@@ -283,9 +295,33 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             updateTelemetryPill()
             pollNativeErrors()
             if (gameStarted && !isStopping) {
+                val elapsed = System.currentTimeMillis() - gameBootTimestampMs
+                if (elapsed > 1500L && !nativeIsRunning()) {
+                    recoverFromUnexpectedCoreStop()
+                    return
+                }
                 telemetryHandler.postDelayed(this, 1000L)
             }
         }
+    }
+
+    private fun recoverFromUnexpectedCoreStop() {
+        Log.w(TAG, "Core stopped unexpectedly; recovering to Launcher")
+        telemetryHandler.removeCallbacks(telemetryRunnable)
+        stopAdpfSession()
+        fastForwardEnabled = false
+        gameStarted = false
+        isStopping = false
+        stateSlotsOverlay.visibility = View.GONE
+        inGameMenuOverlay.visibility = View.GONE
+        touchOverlay.visibility = View.GONE
+        inGameSettingsBtn.visibility = View.GONE
+        inGameTelemetryPill.visibility = View.GONE
+        launcherScreen.visibility = View.VISIBLE
+        refreshSelectedGameAvailability()
+        updateLauncherUI()
+        pollNativeErrors()
+        hideSystemUI()
     }
 
     private fun updateTelemetryPill() {
@@ -400,6 +436,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ContentBridge.init(applicationContext)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         loadSettings()
@@ -586,10 +623,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         nativeInit(userDir.absolutePath + "/", sysDir.absolutePath + "/", gfxBackend, enableAudio)
         applyNativeSettingsNow(gfxBackend)
 
-        selectedGameFile = findGameFile(gameDir)
+        // Clean up any interrupted .part copy files in background
+        thread(name = "CleanupPartsThread") {
+            try {
+                gameDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.endsWith(".part")) f.delete()
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        selectedGame = findSavedGame(gameDir)
+        refreshSelectedGameAvailability()
         updateLauncherUI()
 
-        if (intent?.getBooleanExtra("auto_start", false) == true && selectedGameFile != null) {
+        if (intent?.getBooleanExtra("auto_start", false) == true && selectedGame != null) {
             surfaceView.post { tryStartGame() }
         }
     }
@@ -902,7 +950,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         prefVbiSkip = prefs.getBoolean(KEY_VBI_SKIP, true)
         prefGpuTexDecode = prefs.getBoolean(KEY_GPU_TEX_DECODE, false)
         prefAdpfEnabled = prefs.getBoolean(KEY_ADPF_ENABLED, true)
-        prefControllerProfile = prefs.getInt(KEY_CONTROLLER_PROFILE, 1).coerceIn(0, 2)
+        prefControllerProfile = prefs.getInt(KEY_CONTROLLER_PROFILE, 0).coerceIn(0, 2)
         prefAudioStretch = prefs.getBoolean(KEY_AUDIO_STRETCH, true)
         prefAudioVolume = prefs.getInt(KEY_AUDIO_VOLUME, 100).coerceIn(0, 100)
         prefAudioLatencyMs = prefs.getInt(KEY_AUDIO_LATENCY_MS, 60).coerceIn(20, 120)
@@ -1000,7 +1048,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             launcherHeaderBadge.text = formatHeaderBadge()
         }
         if (::discMetaText.isInitialized) {
-            discMetaText.text = formatDiscMeta(selectedGameFile)
+            discMetaText.text = formatDiscMeta(selectedGame)
         }
         if (::settingsSummaryBadge.isInitialized) {
             settingsSummaryBadge.text = formatSettingsSummary()
@@ -1040,7 +1088,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         return "$backend  •  $res$cpu"
     }
 
-    private fun formatDiscMeta(file: File?): String {
+    private fun formatDiscMeta(game: SelectedGame?): String {
         val backend = if (prefGfxBackend == "OGL") "OpenGL ES" else "Vulkan"
         val aspect = when (prefAspectMode) {
             0 -> "Auto"
@@ -1050,8 +1098,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             else -> "16:9"
         }
         val clock = if (prefCpuClockPct != 100) "  •  CPU ${prefCpuClockPct}%" else ""
-        return if (file != null && file.exists()) {
-            val sizeMb = file.length() / (1024.0 * 1024.0)
+        return if (game != null && game.sizeBytes > 0L) {
+            val sizeMb = game.sizeBytes / (1024.0 * 1024.0)
             "%.1f MB  •  %s %dx  •  %s%s".format(sizeMb, backend, prefEfbScale, aspect, clock)
         } else {
             "$backend ${prefEfbScale}x  •  $aspect$clock"
@@ -1523,6 +1571,31 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 bottomMargin = UiTheme.dp(ctx, 4f)
             }
         )
+
+        // Manutenção: Limpar cache de shaders & Limpar cópia local antiga
+        panelPerf.addView(UiTheme.divider(ctx))
+        val maintRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, UiTheme.dp(ctx, 10f), 0, UiTheme.dp(ctx, 4f))
+        }
+        val clearShadersBtn = UiTheme.makeActionBtn(
+            ctx, "Limpar cache de shaders",
+            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 10f, padVDp = 10f, textSizeSp = 12f
+        ) { clearShaderCache() }
+        val clearCopyBtn = UiTheme.makeActionBtn(
+            ctx, "Limpar cópias locais",
+            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 10f, padVDp = 10f, textSizeSp = 12f
+        ) { clearUnusedLocalDiscCopies() }
+        maintRow.addView(clearShadersBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        maintRow.addView(
+            clearCopyBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = UiTheme.dp(ctx, 8f)
+            }
+        )
+        panelPerf.addView(maintRow)
 
         // --- TAB 3: ÁUDIO ---
         val panelAudio = LinearLayout(ctx).apply {
@@ -2003,7 +2076,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             orientation = LinearLayout.HORIZONTAL
         }
         inGameFastForwardBtn = UiTheme.makeActionBtn(
-            ctx, "⏩ Avanço 2x",
+            ctx, "»  Avanço 2x",
             fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
             strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 8f, padVDp = 9f, textSizeSp = 12f
         ) {
@@ -2496,10 +2569,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun refreshInGameMenuState() {
         inGameMenuToggleTouchLabel.text = if (touchVisible) "Ocultar controles" else "Mostrar controles"
-        val gameName = selectedGameFile?.name ?: ""
+        val gameName = selectedGame?.displayName ?: ""
         inGameMenuStatusText.text = if (gameName.isNotEmpty()) "● Jogo pausado • $gameName" else "● Jogo pausado"
         if (::inGameFastForwardBtn.isInitialized) {
-            inGameFastForwardBtn.text = if (fastForwardEnabled) "⏩ Avanço 2x: ON" else "⏩ Avanço 2x"
+            inGameFastForwardBtn.text = if (fastForwardEnabled) "»  Avanço 2x: ON" else "»  Avanço 2x"
             inGameFastForwardBtn.background = if (fastForwardEnabled) {
                 UiTheme.rounded(this, UiTheme.PRIMARY, 0, 8f, 0f)
             } else {
@@ -2543,10 +2616,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun exitGameToLauncher(openSettings: Boolean) {
         if (!gameStarted || isStopping) return
-        if (prefAutoSaveExit) {
-            nativeSaveState(AUTO_SAVE_SLOT)
-            saveThumbnailToDisk(AUTO_SAVE_SLOT, pendingStateThumbnail)
-        }
+        val doAutoSave = prefAutoSaveExit
+        val autoThumb = pendingStateThumbnail
         fastForwardEnabled = false
         nativeSetEmulationSpeed(1.0f)
         isStopping = true
@@ -2558,7 +2629,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         inGameSettingsBtn.visibility = View.GONE
         inGameTelemetryPill.visibility = View.GONE
         launcherScreen.visibility = View.VISIBLE
-        gamePathText.text = "Encerrando jogo..."
+        gamePathText.text = if (doAutoSave) "Salvando Auto-Save e encerrando..." else "Encerrando jogo..."
         pickGameBtn.isEnabled = false
         settingsBtn.isEnabled = false
         exportSavesBtn.isEnabled = false
@@ -2567,6 +2638,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         runGameBtn.alpha = 0.45f
 
         thread(name = "StopGameThread") {
+            if (doAutoSave) {
+                nativeSaveStateSync(AUTO_SAVE_SLOT)
+                saveThumbnailToDisk(AUTO_SAVE_SLOT, autoThumb)
+            }
             nativeStopGame()
             runOnUiThread {
                 val oldSurface = surfaceView
@@ -2592,6 +2667,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 settingsBtn.isEnabled = true
                 exportSavesBtn.isEnabled = true
                 importSavesBtn.isEnabled = true
+                refreshSelectedGameAvailability()
                 updateLauncherUI()
                 if (openSettings) openSettingsOverlay()
                 hideSystemUI()
@@ -2599,8 +2675,77 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun refreshSelectedGameAvailability() {
+        val game = selectedGame
+        selectedGameAvailable = when {
+            game == null -> false
+            game.isContentUri -> ContentBridge.canOpenDirectly(Uri.parse(game.pathOrUri))
+            else -> File(game.pathOrUri).let { it.exists() && it.isFile }
+        }
+    }
+
+    private fun clearShaderCache() {
+        if (gameStarted) {
+            showNativeError("Volte ao Launcher antes de limpar o cache de shaders.")
+            return
+        }
+        val extDir = getExternalFilesDir(null) ?: filesDir
+        val cacheDir = File(extDir, "user/Cache")
+        thread(name = "ClearShadersThread") {
+            var bytes = 0L
+            var files = 0
+            if (cacheDir.exists()) {
+                cacheDir.walkBottomUp().forEach { f ->
+                    if (f != cacheDir) {
+                        if (f.isFile) {
+                            bytes += f.length()
+                            files++
+                        }
+                        f.delete()
+                    }
+                }
+            }
+            val mb = bytes / (1024.0 * 1024.0)
+            runOnUiThread {
+                gamePathText.text = if (files > 0) {
+                    "Cache de shaders limpo ($files arquivo(s), %.1f MB liberados).".format(mb)
+                } else {
+                    "Cache de shaders já está vazio."
+                }
+            }
+        }
+    }
+
+    private fun clearUnusedLocalDiscCopies() {
+        if (gameStarted) {
+            showNativeError("Volte ao Launcher antes de limpar cópias locais.")
+            return
+        }
+        val extDir = getExternalFilesDir(null) ?: filesDir
+        val gameDir = File(extDir, "game")
+        val activeLocalPath = selectedGame?.takeIf { !it.isContentUri }?.pathOrUri
+        thread(name = "ClearCopiesThread") {
+            var bytes = 0L
+            var files = 0
+            gameDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.absolutePath != activeLocalPath) {
+                    bytes += f.length()
+                    if (f.delete()) files++
+                }
+            }
+            val mb = bytes / (1024.0 * 1024.0)
+            runOnUiThread {
+                gamePathText.text = if (files > 0) {
+                    "Cópias antigas removidas ($files arquivo(s), %.0f MB liberados).".format(mb)
+                } else {
+                    "Nenhuma cópia local antiga para remover."
+                }
+            }
+        }
+    }
+
     private fun updateLauncherUI() {
-        val f = selectedGameFile
+        val g = selectedGame
         launcherHeaderBadge.text = formatHeaderBadge()
         if (isCopying) {
             pickGameBtn.isEnabled = false
@@ -2616,14 +2761,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         exportSavesBtn.isEnabled = true
         importSavesBtn.isEnabled = true
 
-        if (f != null && f.exists()) {
+        if (g != null && selectedGameAvailable) {
             val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             val savedLabel = prefs.getString(KEY_GAME_SOURCE_LABEL, null)
-            val routeLabel = if (!savedLabel.isNullOrEmpty()) savedLabel else f.absolutePath
-            discStatusBadge.text = "● Disco pronto"
+            val routeLabel = if (!savedLabel.isNullOrEmpty()) savedLabel else g.pathOrUri
+            discStatusBadge.text = if (g.isContentUri) "● Disco pronto (leitura direta)" else "● Disco pronto"
             discStatusBadge.setTextColor(UiTheme.TERTIARY)
-            discFileNameText.text = f.name
-            discMetaText.text = formatDiscMeta(f)
+            discFileNameText.text = g.displayName
+            discMetaText.text = formatDiscMeta(g)
             gamePathText.text = routeLabel
             pickGameBtn.text = "Trocar ISO / RVZ"
             runGameBtn.isEnabled = true
@@ -2850,7 +2995,23 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 .putString(KEY_GAME_SOURCE_LABEL, sourceLabel)
                 .putLong(KEY_GAME_SIZE, directFile.length())
                 .apply()
-            selectedGameFile = directFile
+            selectedGame = SelectedGame(directFile.absolutePath, directFile.name, directFile.length())
+            selectedGameAvailable = true
+            updateLauncherUI()
+            return
+        }
+
+        // Zero-copy SAF: open content:// directly via ContentBridge / POSIX FD (no 3 GB duplication!)
+        if (ContentBridge.canOpenDirectly(uri)) {
+            val sz = if (totalBytes > 0L) totalBytes else ContentBridge.getSizeAndIsDirectory(uri.toString()).coerceAtLeast(0L)
+            prefs.edit()
+                .putString(KEY_GAME_PATH, uri.toString())
+                .putString(KEY_GAME_URI, uri.toString())
+                .putString(KEY_GAME_SOURCE_LABEL, sourceLabel)
+                .putLong(KEY_GAME_SIZE, sz)
+                .apply()
+            selectedGame = SelectedGame(uri.toString(), displayName, sz)
+            selectedGameAvailable = true
             updateLauncherUI()
             return
         }
@@ -2863,10 +3024,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val savedUri = prefs.getString(KEY_GAME_URI, null)
         val savedPath = prefs.getString(KEY_GAME_PATH, null)
         val savedSize = prefs.getLong(KEY_GAME_SIZE, -1L)
-        if (savedUri == uri.toString() && !savedPath.isNullOrEmpty()) {
+        if (savedUri == uri.toString() && !savedPath.isNullOrEmpty() && !savedPath.startsWith("content://")) {
             val existing = File(savedPath)
             if (existing.exists() && (totalBytes <= 0 || existing.length() == totalBytes)) {
-                selectedGameFile = existing
+                selectedGame = SelectedGame(existing.absolutePath, existing.name, existing.length())
+                selectedGameAvailable = true
                 updateLauncherUI()
                 return
             }
@@ -2878,18 +3040,20 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 .putString(KEY_GAME_SOURCE_LABEL, sourceLabel)
                 .putLong(KEY_GAME_SIZE, destFile.length())
                 .apply()
-            selectedGameFile = destFile
+            selectedGame = SelectedGame(destFile.absolutePath, destFile.name, destFile.length())
+            selectedGameAvailable = true
             updateLauncherUI()
             return
         }
-        if (savedSize > 0 && savedSize == totalBytes && !savedPath.isNullOrEmpty()) {
+        if (savedSize > 0 && savedSize == totalBytes && !savedPath.isNullOrEmpty() && !savedPath.startsWith("content://")) {
             val existing = File(savedPath)
             if (existing.exists()) {
                 prefs.edit()
                     .putString(KEY_GAME_URI, uri.toString())
                     .putString(KEY_GAME_SOURCE_LABEL, sourceLabel)
                     .apply()
-                selectedGameFile = existing
+                selectedGame = SelectedGame(existing.absolutePath, existing.name, existing.length())
+                selectedGameAvailable = true
                 updateLauncherUI()
                 return
             }
@@ -2946,7 +3110,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     .apply()
 
                 runOnUiThread {
-                    selectedGameFile = destFile
+                    selectedGame = SelectedGame(destFile.absolutePath, destFile.name, destFile.length())
+                    selectedGameAvailable = true
                     isCopying = false
                     updateLauncherUI()
                 }
@@ -2962,13 +3127,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun tryStartGame() {
-        val gameFile = selectedGameFile ?: return
-        if (!gameFile.exists() || gameStarted || isStopping || isCopying) return
+        val game = selectedGame ?: return
+        refreshSelectedGameAvailability()
+        if (!selectedGameAvailable || gameStarted || isStopping || isCopying) {
+            updateLauncherUI()
+            return
+        }
         if (!surfaceReady) {
             gamePathText.text = "Aguardando superfície gráfica..."
             return
         }
         gameStarted = true
+        gameBootTimestampMs = System.currentTimeMillis()
         fastForwardEnabled = false
         nativeSetEmulationSpeed(1.0f)
         stateSlotsOverlay.visibility = View.GONE
@@ -2985,8 +3155,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         applyNativeSettingsNow()
         telemetryHandler.removeCallbacks(telemetryRunnable)
         telemetryHandler.post(telemetryRunnable)
-        Log.i(TAG, "Starting game from launcher: ${gameFile.absolutePath}")
-        nativeStartGame(gameFile.absolutePath)
+        Log.i(TAG, "Starting game from launcher: ${game.pathOrUri}")
+        nativeStartGame(game.pathOrUri)
     }
 
     // -------------------------------------------------------------------------
@@ -4041,24 +4211,45 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         return super.onGenericMotionEvent(event)
     }
 
-    private fun findGameFile(gameDir: File): File? {
+    private fun findSavedGame(gameDir: File): SelectedGame? {
         val intentPath = intent?.getStringExtra("game_path")
         if (!intentPath.isNullOrEmpty()) {
-            val f = File(intentPath)
-            if (f.exists()) return f
+            if (intentPath.startsWith("content://")) {
+                val uri = Uri.parse(intentPath)
+                if (ContentBridge.canOpenDirectly(uri)) {
+                    val name = ContentBridge.getDisplayName(intentPath).ifBlank { "game.rvz" }
+                    val sz = ContentBridge.getSizeAndIsDirectory(intentPath).coerceAtLeast(0L)
+                    return SelectedGame(intentPath, name, sz)
+                }
+            } else {
+                val f = File(intentPath)
+                if (f.exists() && f.isFile) return SelectedGame(f.absolutePath, f.name, f.length())
+            }
         }
-        val savedPath = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_GAME_PATH, null)
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val savedPath = prefs.getString(KEY_GAME_PATH, null)
         if (!savedPath.isNullOrEmpty()) {
-            val f = File(savedPath)
-            if (f.exists() && f.isFile) return f
+            if (savedPath.startsWith("content://")) {
+                val uri = Uri.parse(savedPath)
+                if (ContentBridge.canOpenDirectly(uri)) {
+                    val name = ContentBridge.getDisplayName(savedPath).ifBlank { "game.rvz" }
+                    val sz = prefs.getLong(KEY_GAME_SIZE, -1L).takeIf { it > 0L }
+                        ?: ContentBridge.getSizeAndIsDirectory(savedPath).coerceAtLeast(0L)
+                    return SelectedGame(savedPath, name, sz)
+                }
+            } else {
+                val f = File(savedPath)
+                if (f.exists() && f.isFile) return SelectedGame(f.absolutePath, f.name, f.length())
+            }
         }
         for (c in listOf("game.rvz", "game.iso", "game.wbfs", "sys/main.dol", "main.dol")) {
             val f = File(gameDir, c)
-            if (f.exists() && f.isFile) return f
+            if (f.exists() && f.isFile) return SelectedGame(f.absolutePath, f.name, f.length())
         }
-        return gameDir.listFiles()?.firstOrNull {
+        val found = gameDir.listFiles()?.firstOrNull {
             it.isFile && it.extension.lowercase() in setOf("rvz", "iso", "wbfs", "gcm", "dol")
         }
+        return found?.let { SelectedGame(it.absolutePath, it.name, it.length()) }
     }
 
     private fun copySysAssetsIfNeeded(targetSysDir: File) {

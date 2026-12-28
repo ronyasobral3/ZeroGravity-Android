@@ -3,9 +3,9 @@
 - Commit do SR-Source: 2255352843855fbf41644bbd3f01aa1be92c2ee3 (branch `android-mvp`)
 - Máquina (CPU, GPU, RAM): a preencher
 - Celular (modelo, chip, Android): 23117RA68G (emerald_global), MT6789 (mt6789), Android 16 (`arm64-v8a`)
-- Tarefa atual: **`v0.7.0` (Fase 2) implementada, instalada e verificada visualmente no aparelho** — inclui perfis de precisão gráfica (`Desempenho`/`Equilibrado`/`Precisão`), compilação de shaders (`Assíncrono`/`Híbrido`/`Síncrono`), filtro anisotrópico (`1x–16x`), Widescreen Hack, VSync, Fast-Forward `2x`, Reset, confirmação ao sobrescrever Save State, Auto-Save (Slot 8), pílula de telemetria nativa no HUD, interruptor + exportação de log CSV, banner de `Host_Error()`, `onDestroy()` não bloqueante e Vulkan `required="false"`
+- Tarefa atual: **`v0.7.0` completa com leitura direta SAF Zero-Cópia (`ContentBridge`) + foco dedicado confirmado** — inclui UI **Electric Indigo & Carbon**, Save States visuais em 3 slots + Auto-Save, perfis de controle (padrão **GameCube puro**), Audio Stretching/volume/latência, perfis de precisão gráfica/shaders/anisotrópico, Fast-Forward `2x`, Reset, pílula de telemetria nativa, `Host_Error()` via JNI e abertura direta de `content://` sem duplicar 3+ GB
 - Bloqueio atual: nenhum
-- Próximo passo: Commit local da `v0.7.0` (ou publicação da Release `v0.7.0` no GitHub) e avanço para a **Fase 3 (`v0.8.0` — Biblioteca multi-jogos, SAF Zero-Cópia via File Descriptor e configurações por jogo)**
+- Próximo passo: Compilar e validar APK `v0.7.0` no aparelho; depois decidir entre publicar a Release **`v0.7.0`** no GitHub e/ou refatorar `MainActivity.kt` em módulos menores
 
 ## Tarefas
 | ID | Status | Log | Observações |
@@ -44,8 +44,12 @@
 - 2026-12-27: **Decisão Seção 7 (MVP → Etapa 1):** priorizar **`JitArm64`** na Etapa 1, pois `StaticRecomp` atingiu 26/19 FPS no PC (`release` `-O2`) contra 60/60 FPS do `JIT64`.
 - 2026-12-27: **Decisão pós-teste `StaticRecomp` no celular:** após confirmar `17,7 / 15,4 FPS` (`~30% speed`) no `StaticRecomp` ARM64 `-O2` diretamente no `23117RA68G` contra `60 / 59 FPS` no `JITARM64`, manter o foco em `JITARM64` e renomear projeto, app, pacote (`com.zerogravity.android`) e documentação para **`ZeroGravity-Android`** para deixar explícito que não se trata de recompilação estática.
 
-## Tarefas futuras (Roadmap aprovado)
-- **Fase 1 (`v0.6.0`) — concluída (em teste no aparelho):** Perfis de entrada configuráveis (GameCube puro vs. GC + Wiimote vs. Classic Controller), *Audio Stretching* + volume/latência, `AXIS_BRAKE`/`AXIS_GAS` + *deadzone* + vibração tátil, botões opcionais no HUD (`Z`, `D-Pad`, `C-Stick`) e Memory Card GC (`GCI Folder`).
-- **Fase 2 (`v0.7.0`) — concluída (instalada e validada no aparelho):** Perfis de precisão gráfica (`Desempenho` / `Equilibrado` / `Precisão`), modo de shaders / anisotrópico / widescreen hack / VSync, Fast-Forward `2x` e Reset no Menu Rápido, confirmação ao sobrescrever Save State + Auto-Save (Slot 8), pílula de telemetria nativa + interruptor/exportação de CSV, `Host_Error()` via JNI, `onDestroy()` não bloqueante e Vulkan `required="false"`.
-- **Fase 3 (`v0.8.0`):** Biblioteca de pasta de jogos + lista de recentes com metadados via `DiscIO`, abertura sem cópia via `ParcelFileDescriptor` (SAF) e configurações por jogo.
-- **Fase 4 (`v0.9.0+`):** Modularização do `MainActivity.kt`, drivers Vulkan customizados (Adreno / Turnip), multi-jogador (Portas 1–4), cheats (Gecko/AR) e R8/ProGuard.
+- 2026-12-28: **Direção de produto confirmada (Launcher dedicado):** manter o ZeroGravity Android enxuto e focado no jogo-alvo (1 disco no Launcher, presets afinados para corrida/desempenho, sem inflar para biblioteca multi-jogos genérica), incorporando apenas melhorias que beneficiam diretamente o gameplay — como **leitura direta SAF sem cópia** (`ContentBridge`) e refatoração modular.
+
+## Tarefas futuras (Escopo focado — Launcher dedicado)
+- **Fase 1 (`v0.6.0`) — concluída:** Perfis de entrada (padrão GameCube puro), *Audio Stretching* + volume/latência, `AXIS_BRAKE`/`AXIS_GAS` + *deadzone* + vibração tátil, botões opcionais no HUD (`Z`, `D-Pad`, `C-Stick`) e Memory Card GC (`GCI Folder`).
+- **Fase 2 (`v0.7.0`) — concluída:** Perfis de precisão gráfica, modo de shaders / anisotrópico / widescreen hack / VSync, Fast-Forward `2x` e Reset no Menu Rápido, confirmação ao sobrescrever Save State + Auto-Save, pílula de telemetria nativa + interruptor/exportação de CSV, `Host_Error()` via JNI, `onDestroy()` não bloqueante, Vulkan `required="false"` e **leitura direta SAF Zero-Cópia (`ContentBridge.kt`)**.
+- **Próximas melhorias opcionais (manutenção e polimento):**
+  - Modularizar `MainActivity.kt` em componentes menores (`ui/` e `core/`) e migrar `onBackPressed`/`startActivityForResult` para `OnBackPressedDispatcher`/`ActivityResultContracts`.
+  - Habilitar R8/ProGuard em Release com regras `keep` para JNI (`MainActivity` e `ContentBridge`).
+  - Investigar suporte opcional a drivers Vulkan customizados (Adreno / Turnip) para aparelhos Snapdragon.

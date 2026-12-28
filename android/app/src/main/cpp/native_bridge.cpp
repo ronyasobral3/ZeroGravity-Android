@@ -16,10 +16,13 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
+
+#include "jni/AndroidCommon/AndroidCommon.h"
 
 #include "AudioCommon/AudioCommon.h"
 #include "Common/Event.h"
@@ -115,6 +118,47 @@ std::atomic<double> g_latest_vps{60.0};
 std::atomic<double> g_latest_speed_pct{100.0};
 std::mutex g_error_mutex;
 std::string g_last_error;
+
+JavaVM* g_jvm = nullptr;
+jclass g_content_bridge_cls = nullptr;
+jmethodID g_cb_open_fd = nullptr;
+jmethodID g_cb_get_size = nullptr;
+jmethodID g_cb_get_name = nullptr;
+jmethodID g_cb_delete = nullptr;
+
+class ScopedJniEnv
+{
+public:
+  ScopedJniEnv()
+  {
+    if (!g_jvm)
+      return;
+    const jint status = g_jvm->GetEnv(reinterpret_cast<void**>(&m_env), JNI_VERSION_1_6);
+    if (status == JNI_EDETACHED)
+    {
+      if (g_jvm->AttachCurrentThread(&m_env, nullptr) == JNI_OK)
+        m_attached = true;
+      else
+        m_env = nullptr;
+    }
+    else if (status != JNI_OK)
+    {
+      m_env = nullptr;
+    }
+  }
+
+  ~ScopedJniEnv()
+  {
+    if (m_attached && g_jvm)
+      g_jvm->DetachCurrentThread();
+  }
+
+  JNIEnv* Get() const { return m_env; }
+
+private:
+  JNIEnv* m_env = nullptr;
+  bool m_attached = false;
+};
 
 void RecordNativeError(const std::string& msg)
 {
@@ -406,11 +450,105 @@ void Host_Error(const std::string& msg)
   RecordNativeError(msg);
 }
 
+// --- AndroidCommon SAF overrides (zero-copy content:// support via ContentBridge.kt) ---
+int OpenAndroidContent(std::string_view uri, std::string_view mode)
+{
+  ScopedJniEnv scoped;
+  JNIEnv* env = scoped.Get();
+  if (!env || !g_content_bridge_cls || !g_cb_open_fd)
+    return -1;
+  std::string uri_s(uri);
+  std::string mode_s(mode);
+  jstring j_uri = env->NewStringUTF(uri_s.c_str());
+  jstring j_mode = env->NewStringUTF(mode_s.c_str());
+  jint fd = env->CallStaticIntMethod(g_content_bridge_cls, g_cb_open_fd, j_uri, j_mode);
+  if (env->ExceptionCheck())
+  {
+    env->ExceptionClear();
+    fd = -1;
+  }
+  env->DeleteLocalRef(j_uri);
+  env->DeleteLocalRef(j_mode);
+  return static_cast<int>(fd);
+}
+
+bool DeleteAndroidContent(std::string_view uri)
+{
+  ScopedJniEnv scoped;
+  JNIEnv* env = scoped.Get();
+  if (!env || !g_content_bridge_cls || !g_cb_delete)
+    return false;
+  std::string uri_s(uri);
+  jstring j_uri = env->NewStringUTF(uri_s.c_str());
+  jboolean res = env->CallStaticBooleanMethod(g_content_bridge_cls, g_cb_delete, j_uri);
+  if (env->ExceptionCheck())
+  {
+    env->ExceptionClear();
+    res = JNI_FALSE;
+  }
+  env->DeleteLocalRef(j_uri);
+  return res != JNI_FALSE;
+}
+
+jlong GetAndroidContentSizeAndIsDirectory(std::string_view uri)
+{
+  ScopedJniEnv scoped;
+  JNIEnv* env = scoped.Get();
+  if (!env || !g_content_bridge_cls || !g_cb_get_size)
+    return -1;
+  std::string uri_s(uri);
+  jstring j_uri = env->NewStringUTF(uri_s.c_str());
+  jlong res = env->CallStaticLongMethod(g_content_bridge_cls, g_cb_get_size, j_uri);
+  if (env->ExceptionCheck())
+  {
+    env->ExceptionClear();
+    res = -1;
+  }
+  env->DeleteLocalRef(j_uri);
+  return res;
+}
+
+std::string GetAndroidContentDisplayName(std::string_view uri)
+{
+  ScopedJniEnv scoped;
+  JNIEnv* env = scoped.Get();
+  if (!env || !g_content_bridge_cls || !g_cb_get_name)
+    return {};
+  std::string uri_s(uri);
+  jstring j_uri = env->NewStringUTF(uri_s.c_str());
+  auto j_res = static_cast<jstring>(
+      env->CallStaticObjectMethod(g_content_bridge_cls, g_cb_get_name, j_uri));
+  env->DeleteLocalRef(j_uri);
+  if (env->ExceptionCheck())
+  {
+    env->ExceptionClear();
+    return {};
+  }
+  if (!j_res)
+    return {};
+  std::string out = JStringToStd(env, j_res);
+  env->DeleteLocalRef(j_res);
+  return out;
+}
+
+std::vector<std::string> GetAndroidContentChildNames(std::string_view)
+{
+  return {};
+}
+
+std::vector<std::string> DoFileSearchAndroidContent(std::string_view,
+                                                    std::span<const std::string_view>,
+                                                    bool)
+{
+  return {};
+}
+
 extern "C" {
 
 // Override libandroidcommon's JNI_OnLoad so it does not require org.dolphinemu.* Java classes.
-JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM*, void*)
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*)
 {
+  g_jvm = vm;
   LOGI("JNI_OnLoad (ZeroGravityAndroid)");
   return JNI_VERSION_1_6;
 }
@@ -422,6 +560,27 @@ Java_com_zerogravity_android_MainActivity_nativeInit(JNIEnv* env, jobject, jstri
 {
   if (g_initialized.exchange(true))
     return;
+
+  if (jclass local_cb = env->FindClass("com/zerogravity/android/ContentBridge"))
+  {
+    g_content_bridge_cls = static_cast<jclass>(env->NewGlobalRef(local_cb));
+    g_cb_open_fd = env->GetStaticMethodID(g_content_bridge_cls, "openFd",
+                                          "(Ljava/lang/String;Ljava/lang/String;)I");
+    g_cb_get_size = env->GetStaticMethodID(g_content_bridge_cls, "getSizeAndIsDirectory",
+                                           "(Ljava/lang/String;)J");
+    g_cb_get_name = env->GetStaticMethodID(g_content_bridge_cls, "getDisplayName",
+                                           "(Ljava/lang/String;)Ljava/lang/String;");
+    g_cb_delete = env->GetStaticMethodID(g_content_bridge_cls, "delete",
+                                         "(Ljava/lang/String;)Z");
+    env->DeleteLocalRef(local_cb);
+    LOGI("ContentBridge JNI methods cached for zero-copy SAF");
+  }
+  else
+  {
+    if (env->ExceptionCheck())
+      env->ExceptionClear();
+    LOGW("ContentBridge class not found; SAF content:// disabled");
+  }
 
   const std::string user_dir = JStringToStd(env, j_user_dir);
   g_user_dir = user_dir;
@@ -517,8 +676,7 @@ Java_com_zerogravity_android_MainActivity_nativeSetSurface(JNIEnv* env, jobject,
     return;
   }
 
-  if (g_window)
-    ANativeWindow_release(g_window);
+  ANativeWindow* old_win = g_window;
   g_window = new_win;
   g_surface_width = new_win ? width : 0;
   g_surface_height = new_win ? height : 0;
@@ -528,6 +686,8 @@ Java_com_zerogravity_android_MainActivity_nativeSetSurface(JNIEnv* env, jobject,
   {
     g_presenter->ChangeSurface(g_window);
   }
+  if (old_win)
+    ANativeWindow_release(old_win);
   g_surface_cv.notify_all();
 }
 
@@ -584,6 +744,26 @@ Java_com_zerogravity_android_MainActivity_nativeSaveState(JNIEnv*, jobject, jint
   LOGI("nativeSaveState: slot=%d", static_cast<int>(slot));
   State::Save(system, static_cast<int>(slot));
   return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_zerogravity_android_MainActivity_nativeSaveStateSync(JNIEnv*, jobject, jint slot)
+{
+  if (!g_running.load() || slot < 1 || slot > 10)
+    return JNI_FALSE;
+  auto& system = Core::System::GetInstance();
+  if (!Core::IsRunning(system))
+    return JNI_FALSE;
+  const int s = static_cast<int>(slot);
+  LOGI("nativeSaveStateSync: slot=%d", s);
+  Core::RunOnCPUThread(system, [&system, s]() { State::Save(system, s); });
+  return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_zerogravity_android_MainActivity_nativeIsRunning(JNIEnv*, jobject)
+{
+  return g_running.load(std::memory_order_relaxed) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL

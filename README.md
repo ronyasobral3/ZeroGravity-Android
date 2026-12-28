@@ -33,8 +33,8 @@ Baixe o APK mais recente na página de Releases:
   - **Customização de controles:** editor visual com **grade de alinhamento (`24dp`), snap-to-grid (`⊞`), guia `Área útil (16:9)`** e ajuste individual de escala (`60%`–`160%`), **botões extras opcionais no HUD (`Z`, `D-Pad dedicado` e `C-Stick`)**, **vibração tátil**, **zona morta (Deadzone `5%–30%`)**, leitura de gatilhos `AXIS_BRAKE`/`AXIS_GAS` e **remapeamento de controles físicos** (Bluetooth/USB) em grade 3×4 com ocultação automática dos controles virtuais ao usar o gamepad
   - Áudio nativo **Cubeb** (`AUDIO_LATENCY=60`, `AUDIO_BUFFER_SIZE=160`)
   - Controles na tela com **analógico virtual circular** (espelhado para o D-Pad nos menus) e botões `A/B/X/Y`, `START`, `L (GC)`, `R (GD)`
+  - **Leitura direta sem cópia (SAF Zero-Cópia):** ao escolher seu `.rvz`/`.iso`/`.wbfs`/`.gcm`/`.dol` no Android 11–16, o app abre o arquivo diretamente via `ContentBridge` / descritor de arquivo POSIX sem duplicar gigabytes no armazenamento interno (com fallback automático caso o provedor não suporte leitura direta)
   - Saves persistentes na pasta privada do app e pausa/retorno (`onPause` / `onResume`)
-  - Tela inicial com seletor de arquivo e gravação do caminho selecionado (evita copiar novamente o mesmo arquivo)
   - Diagnóstico contínuo de desempenho (1 amostra/s em `user/Logs/perf_diag_latest.csv` e resumo `[perf]` no `logcat`)
 
 ## Como instalar e usar no Android
