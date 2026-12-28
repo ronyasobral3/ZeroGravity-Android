@@ -59,6 +59,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         private const val REQ_PICK_GAME = 1001
         private const val REQ_EXPORT_SAVES = 1002
         private const val REQ_IMPORT_SAVES = 1003
+        private const val REQ_EXPORT_DIAG_CSV = 1004
+        private const val AUTO_SAVE_SLOT = 8
         private const val PREFS_NAME = "zg_prefs"
         private const val KEY_GAME_PATH = "selected_game_path"
         private const val KEY_GAME_URI = "selected_game_uri"
@@ -83,6 +85,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         private const val KEY_SHOW_TOUCH_Z = "pref_show_touch_z"
         private const val KEY_SHOW_TOUCH_DPAD = "pref_show_touch_dpad"
         private const val KEY_SHOW_TOUCH_CSTICK = "pref_show_touch_cstick"
+        private const val KEY_GRAPHICS_PROFILE = "pref_graphics_profile"
+        private const val KEY_SHADER_MODE = "pref_shader_mode"
+        private const val KEY_ANISOTROPY_LEVEL = "pref_anisotropy_level"
+        private const val KEY_WIDESCREEN_HACK = "pref_widescreen_hack"
+        private const val KEY_VSYNC = "pref_vsync"
+        private const val KEY_TELEMETRY_MODE = "pref_telemetry_mode"
+        private const val KEY_PERF_LOG_CSV = "pref_perf_log_csv"
+        private const val KEY_AUTO_SAVE_EXIT = "pref_auto_save_exit"
 
         private const val BTN_A = 0
         private const val BTN_B = 1
@@ -129,15 +139,25 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var editorScaleText: TextView
     private lateinit var editorSnapBtn: TextView
     private lateinit var inGameSettingsBtn: ImageButton
+    private lateinit var inGameTelemetryPill: TextView
+    private lateinit var nativeErrorBanner: LinearLayout
+    private lateinit var nativeErrorText: TextView
     private lateinit var inGameMenuOverlay: FrameLayout
     private lateinit var inGameMenuStatusText: TextView
     private lateinit var inGameMenuToggleTouchLabel: TextView
+    private lateinit var inGameFastForwardBtn: TextView
+    private lateinit var inGameResetBtn: TextView
     private lateinit var stateSlotsOverlay: FrameLayout
     private lateinit var stateSlotsTitleText: TextView
+    private lateinit var stateSlotsAutoLoadBtn: TextView
     private lateinit var stateSlotsBannerBox: LinearLayout
     private lateinit var stateSlotsStatusText: TextView
     private val stateSlotCards = mutableListOf<StateSlotCardViews>()
     private var stateSlotsSaveMode = true
+    private var pendingOverwriteSlot = -1
+    private var pendingResetConfirm = false
+    private var fastForwardEnabled = false
+    private var lastBattTempC = 0.0
     private var pendingStateThumbnail: Bitmap? = null
 
     private lateinit var launcherScreen: LinearLayout
@@ -197,6 +217,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var prefShowTouchZ = false
     private var prefShowTouchDpad = false
     private var prefShowTouchCstick = false
+    private var prefGraphicsProfile = 0     // 0=Desempenho, 1=Equilibrado, 2=Precisão
+    private var prefShaderMode = 0          // 0=Assíncrono, 1=Híbrido, 2=Síncrono
+    private var prefAnisotropyLevel = 0     // 0=1x, 1=2x, 2=4x, 3=8x, 4=16x
+    private var prefWidescreenHack = false
+    private var prefVsync = false
+    private var prefTelemetryMode = 1       // 0=Desligado, 1=FPS, 2=Completo
+    private var prefPerfLogCsv = false
+    private var prefAutoSaveExit = false
     private var touchMainX = 0f
     private var touchMainY = 0f
     private var touchCX = 0f
@@ -220,8 +248,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         controllerProfile: Int,
         audioStretch: Boolean,
         audioVolume: Int,
-        audioLatencyMs: Int
+        audioLatencyMs: Int,
+        graphicsProfile: Int,
+        shaderMode: Int,
+        anisotropyLevel: Int,
+        widescreenHack: Boolean,
+        vsync: Boolean,
+        perfLogCsv: Boolean
     )
+    private external fun nativeSetEmulationSpeed(speed: Float)
+    private external fun nativeResetGame()
+    private external fun nativeGetLatestMetrics(): DoubleArray
+    private external fun nativeConsumeLastError(): String?
+    private external fun nativeRequestStop()
     private external fun nativeGetEmulationThreadIds(): IntArray
     private external fun nativeGetLatestFps(): Double
     private external fun nativeSetSurface(surface: Surface?, width: Int, height: Int)
@@ -241,10 +280,60 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         override fun run() {
             pushDeviceTelemetry()
             updateAdpfHint()
+            updateTelemetryPill()
+            pollNativeErrors()
             if (gameStarted && !isStopping) {
-                telemetryHandler.postDelayed(this, 2000L)
+                telemetryHandler.postDelayed(this, 1000L)
             }
         }
+    }
+
+    private fun updateTelemetryPill() {
+        if (!::inGameTelemetryPill.isInitialized) return
+        if (!gameStarted || isEditingControls || prefTelemetryMode == 0) {
+            inGameTelemetryPill.visibility = View.GONE
+            return
+        }
+        val metrics = try {
+            nativeGetLatestMetrics()
+        } catch (_: Exception) {
+            doubleArrayOf(0.0, 0.0, 0.0)
+        }
+        val fps = if (metrics.isNotEmpty()) metrics[0] else 0.0
+        val speedPct = if (metrics.size >= 3) metrics[2] else 100.0
+        val ffTag = if (fastForwardEnabled) "  •  2x" else ""
+        inGameTelemetryPill.text = if (prefTelemetryMode >= 2) {
+            val tempTxt = if (lastBattTempC > 0.5) "  •  %.0f°C".format(lastBattTempC) else ""
+            "%.1f FPS  •  %.0f%%%s%s".format(fps, speedPct, tempTxt, ffTag)
+        } else {
+            "%.1f FPS%s".format(fps, ffTag)
+        }
+        inGameTelemetryPill.setTextColor(
+            when {
+                fastForwardEnabled -> UiTheme.SECONDARY
+                fps >= 55.0 -> UiTheme.TERTIARY
+                fps >= 45.0 -> UiTheme.SECONDARY
+                else -> UiTheme.ERROR
+            }
+        )
+        inGameTelemetryPill.visibility = View.VISIBLE
+    }
+
+    private fun pollNativeErrors() {
+        val err = try {
+            nativeConsumeLastError()
+        } catch (_: Exception) {
+            null
+        }
+        if (!err.isNullOrBlank()) {
+            showNativeError(err)
+        }
+    }
+
+    private fun showNativeError(message: String) {
+        if (!::nativeErrorBanner.isInitialized) return
+        nativeErrorText.text = message
+        nativeErrorBanner.visibility = View.VISIBLE
     }
 
     private fun startAdpfIfSupported() {
@@ -294,6 +383,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         try {
             val battIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             val tempDeciC = battIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+            lastBattTempC = tempDeciC / 10.0
             val level = battIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
             val scale = battIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
             val pct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
@@ -380,6 +470,26 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             }
         )
 
+        inGameTelemetryPill = TextView(this).apply {
+            text = "60.0 FPS"
+            textSize = 11.5f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(UiTheme.TERTIARY)
+            background = UiTheme.rounded(this@MainActivity, 0xCC1F1A1C.toInt(), UiTheme.OUTLINE_VARIANT, 8f, 1f)
+            setPadding(UiTheme.dp(this@MainActivity, 10f), UiTheme.dp(this@MainActivity, 6f), UiTheme.dp(this@MainActivity, 10f), UiTheme.dp(this@MainActivity, 6f))
+            visibility = View.GONE
+        }
+        root.addView(
+            inGameTelemetryPill,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                setMargins(0, UiTheme.dp(this@MainActivity, 28f), UiTheme.dp(this@MainActivity, 62f), 0)
+            }
+        )
+
         inGameMenuOverlay = buildInGameMenuOverlay()
         inGameMenuOverlay.visibility = View.GONE
         root.addView(
@@ -427,6 +537,39 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
+        )
+
+        // Dismissible native error banner (receives Host_Error / boot failures)
+        nativeErrorBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiTheme.rounded(this@MainActivity, UiTheme.ERROR_CONTAINER, UiTheme.ERROR, 10f, 1.2f)
+            setPadding(UiTheme.dp(this@MainActivity, 14f), UiTheme.dp(this@MainActivity, 10f), UiTheme.dp(this@MainActivity, 12f), UiTheme.dp(this@MainActivity, 10f))
+            visibility = View.GONE
+            isClickable = true
+        }
+        nativeErrorText = TextView(this).apply {
+            text = ""
+            textSize = 12.5f
+            setTextColor(UiTheme.ON_ERROR_CONTAINER)
+        }
+        val dismissErrBtn = UiTheme.makeActionBtn(
+            this, "OK",
+            fillColor = 0x44000000, textColor = UiTheme.ON_ERROR_CONTAINER,
+            strokeColor = UiTheme.ERROR, radiusDp = 6f, padHDp = 10f, padVDp = 4f, textSizeSp = 11.5f
+        ) { nativeErrorBanner.visibility = View.GONE }
+        nativeErrorBanner.addView(nativeErrorText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        nativeErrorBanner.addView(
+            dismissErrBtn,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = UiTheme.dp(this@MainActivity, 10f)
+            }
+        )
+        root.addView(
+            nativeErrorBanner,
+            FrameLayout.LayoutParams(UiTheme.dp(this, 560f), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                topMargin = UiTheme.dp(this@MainActivity, 16f)
+            }
         )
 
         setContentView(root)
@@ -768,6 +911,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         prefShowTouchZ = prefs.getBoolean(KEY_SHOW_TOUCH_Z, false)
         prefShowTouchDpad = prefs.getBoolean(KEY_SHOW_TOUCH_DPAD, false)
         prefShowTouchCstick = prefs.getBoolean(KEY_SHOW_TOUCH_CSTICK, false)
+        prefGraphicsProfile = prefs.getInt(KEY_GRAPHICS_PROFILE, 0).coerceIn(0, 2)
+        prefShaderMode = prefs.getInt(KEY_SHADER_MODE, 0).coerceIn(0, 2)
+        prefAnisotropyLevel = prefs.getInt(KEY_ANISOTROPY_LEVEL, 0).coerceIn(0, 4)
+        prefWidescreenHack = prefs.getBoolean(KEY_WIDESCREEN_HACK, false)
+        prefVsync = prefs.getBoolean(KEY_VSYNC, false)
+        prefTelemetryMode = prefs.getInt(KEY_TELEMETRY_MODE, if (prefShowFps) 1 else 0).coerceIn(0, 2)
+        prefPerfLogCsv = prefs.getBoolean(KEY_PERF_LOG_CSV, false)
+        prefAutoSaveExit = prefs.getBoolean(KEY_AUTO_SAVE_EXIT, false)
         reloadGamepadBindings()
     }
 
@@ -777,15 +928,24 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             effectiveGfx,
             prefEfbScale,
             prefAspectMode,
-            prefShowFps,
+            false, // Telemetry handled cleanly by native HUD pill
             prefCpuClockPct,
             prefVbiSkip,
             prefGpuTexDecode,
             prefControllerProfile,
             prefAudioStretch,
             prefAudioVolume,
-            prefAudioLatencyMs
+            prefAudioLatencyMs,
+            prefGraphicsProfile,
+            prefShaderMode,
+            prefAnisotropyLevel,
+            prefWidescreenHack,
+            prefVsync,
+            prefPerfLogCsv
         )
+        if (::inGameTelemetryPill.isInitialized) {
+            updateTelemetryPill()
+        }
     }
 
     private fun applyExtraHudButtonsVisibility() {
@@ -827,6 +987,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             .putBoolean(KEY_SHOW_TOUCH_Z, prefShowTouchZ)
             .putBoolean(KEY_SHOW_TOUCH_DPAD, prefShowTouchDpad)
             .putBoolean(KEY_SHOW_TOUCH_CSTICK, prefShowTouchCstick)
+            .putInt(KEY_GRAPHICS_PROFILE, prefGraphicsProfile)
+            .putInt(KEY_SHADER_MODE, prefShaderMode)
+            .putInt(KEY_ANISOTROPY_LEVEL, prefAnisotropyLevel)
+            .putBoolean(KEY_WIDESCREEN_HACK, prefWidescreenHack)
+            .putBoolean(KEY_VSYNC, prefVsync)
+            .putInt(KEY_TELEMETRY_MODE, prefTelemetryMode)
+            .putBoolean(KEY_PERF_LOG_CSV, prefPerfLogCsv)
+            .putBoolean(KEY_AUTO_SAVE_EXIT, prefAutoSaveExit)
             .apply()
         if (::launcherHeaderBadge.isInitialized) {
             launcherHeaderBadge.text = formatHeaderBadge()
@@ -977,6 +1145,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         // --- TAB 1: VÍDEO ---
         val panelVideo = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
+        }
+        val videoCoreCard = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
             background = UiTheme.rounded(ctx, UiTheme.SURFACE_CONTAINER, UiTheme.OUTLINE_VARIANT, 10f, 1f)
             setPadding(UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 14f))
         }
@@ -1010,8 +1181,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         backendRow.addView(backendInfo, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         backendRow.addView(backendSeg, LinearLayout.LayoutParams(UiTheme.dp(ctx, 210f), LinearLayout.LayoutParams.WRAP_CONTENT))
-        panelVideo.addView(backendRow)
-        panelVideo.addView(UiTheme.divider(ctx))
+        videoCoreCard.addView(backendRow)
+        videoCoreCard.addView(UiTheme.divider(ctx))
 
         // Resolução interna
         val resHdr = LinearLayout(ctx).apply {
@@ -1030,7 +1201,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             textSize = 11.5f
             setTextColor(UiTheme.ON_SURFACE_VARIANT)
         })
-        panelVideo.addView(resHdr)
+        videoCoreCard.addView(resHdr)
         val resSeg = UiTheme.makeSegmented(
             ctx,
             listOf("1x 480p" to 1, "2x 720p" to 2, "3x 1080p" to 3),
@@ -1040,13 +1211,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             prefEfbScale = it
             saveSettings()
         }
-        panelVideo.addView(
+        videoCoreCard.addView(
             resSeg,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = UiTheme.dp(ctx, 12f)
             }
         )
-        panelVideo.addView(UiTheme.divider(ctx))
+        videoCoreCard.addView(UiTheme.divider(ctx))
 
         // Proporção da tela
         val aspHdr = LinearLayout(ctx).apply {
@@ -1065,7 +1236,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             textSize = 11.5f
             setTextColor(UiTheme.ON_SURFACE_VARIANT)
         })
-        panelVideo.addView(aspHdr)
+        videoCoreCard.addView(aspHdr)
         val aspSeg = UiTheme.makeSegmented(
             ctx,
             listOf("16:9" to 1, "Auto" to 0, "4:3" to 2, "Esticar" to 3),
@@ -1075,7 +1246,140 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             prefAspectMode = it
             saveSettings()
         }
-        panelVideo.addView(aspSeg)
+        videoCoreCard.addView(aspSeg)
+        panelVideo.addView(videoCoreCard)
+
+        // Card 2 em Vídeo: Precisão, Shaders, Anisotrópico, Widescreen Hack e VSync
+        val videoAdvCard = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiTheme.rounded(ctx, UiTheme.SURFACE_CONTAINER, UiTheme.OUTLINE_VARIANT, 10f, 1f)
+            setPadding(UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 10f))
+        }
+        videoAdvCard.addView(TextView(ctx).apply {
+            text = "Perfil de precisão gráfica"
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+        })
+        videoAdvCard.addView(TextView(ctx).apply {
+            text = "Desempenho ativa hacks de EFB/XFB; Precisão corrige efeitos e minimapas."
+            textSize = 11.5f
+            setTextColor(UiTheme.ON_SURFACE_VARIANT)
+            setPadding(0, UiTheme.dp(ctx, 2f), 0, UiTheme.dp(ctx, 8f))
+        })
+        videoAdvCard.addView(
+            UiTheme.makeSegmented(
+                ctx,
+                listOf("Desempenho" to 0, "Equilibrado" to 1, "Precisão" to 2),
+                getSelected = { prefGraphicsProfile }
+            ) {
+                prefGraphicsProfile = it
+                saveSettings()
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = UiTheme.dp(ctx, 12f)
+            }
+        )
+        videoAdvCard.addView(UiTheme.divider(ctx))
+
+        videoAdvCard.addView(TextView(ctx).apply {
+            text = "Compilação de shaders"
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+            setPadding(0, UiTheme.dp(ctx, 12f), 0, UiTheme.dp(ctx, 2f))
+        })
+        videoAdvCard.addView(TextView(ctx).apply {
+            text = "Assíncrono evita travadas; Híbrido usa Ubershaders em GPUs mais fortes."
+            textSize = 11.5f
+            setTextColor(UiTheme.ON_SURFACE_VARIANT)
+            setPadding(0, 0, 0, UiTheme.dp(ctx, 8f))
+        })
+        videoAdvCard.addView(
+            UiTheme.makeSegmented(
+                ctx,
+                listOf("Assíncrono" to 0, "Híbrido" to 1, "Síncrono" to 2),
+                getSelected = { prefShaderMode }
+            ) {
+                prefShaderMode = it
+                saveSettings()
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = UiTheme.dp(ctx, 12f)
+            }
+        )
+        videoAdvCard.addView(UiTheme.divider(ctx))
+
+        videoAdvCard.addView(TextView(ctx).apply {
+            text = "Filtro anisotrópico"
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+            setPadding(0, UiTheme.dp(ctx, 12f), 0, UiTheme.dp(ctx, 2f))
+        })
+        videoAdvCard.addView(TextView(ctx).apply {
+            text = "Melhora nitidez de texturas em ângulo (pistas e pisos)."
+            textSize = 11.5f
+            setTextColor(UiTheme.ON_SURFACE_VARIANT)
+            setPadding(0, 0, 0, UiTheme.dp(ctx, 8f))
+        })
+        videoAdvCard.addView(
+            UiTheme.makeSegmented(
+                ctx,
+                listOf("1x" to 0, "2x" to 1, "4x" to 2, "8x" to 3, "16x" to 4),
+                getSelected = { prefAnisotropyLevel },
+                mono = true
+            ) {
+                prefAnisotropyLevel = it
+                saveSettings()
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = UiTheme.dp(ctx, 10f)
+            }
+        )
+
+        fun addVideoToggle(title: String, desc: String, initial: Boolean, onChange: (Boolean) -> Unit) {
+            videoAdvCard.addView(UiTheme.divider(ctx))
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, UiTheme.dp(ctx, 11f), 0, UiTheme.dp(ctx, 11f))
+            }
+            val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            info.addView(TextView(ctx).apply {
+                text = title
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiTheme.ON_SURFACE)
+            })
+            info.addView(TextView(ctx).apply {
+                text = desc
+                textSize = 11.5f
+                setTextColor(UiTheme.ON_SURFACE_VARIANT)
+                setPadding(0, UiTheme.dp(ctx, 2f), UiTheme.dp(ctx, 12f), 0)
+            })
+            val sw = UiTheme.makeSwitch(ctx, initial) {
+                onChange(it)
+                saveSettings()
+            }
+            row.addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(sw)
+            videoAdvCard.addView(row)
+        }
+
+        addVideoToggle("Widescreen Hack", "Expande a câmera 3D para 16:9 em jogos 4:3.", prefWidescreenHack) {
+            prefWidescreenHack = it
+        }
+        addVideoToggle("VSync", "Sincroniza quadros com a tela (pode aumentar leve atraso).", prefVsync) {
+            prefVsync = it
+        }
+
+        panelVideo.addView(
+            videoAdvCard,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = UiTheme.dp(ctx, 12f)
+            }
+        )
 
         // --- TAB 2: DESEMPENHO ---
         val panelPerf = LinearLayout(ctx).apply {
@@ -1166,11 +1470,59 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 prefAdpfEnabled
             ) { prefAdpfEnabled = it }
         }
+        // Telemetria na tela (Desligado / FPS / Completo)
+        panelPerf.addView(UiTheme.divider(ctx))
+        panelPerf.addView(TextView(ctx).apply {
+            text = "Telemetria na tela"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+            setPadding(0, UiTheme.dp(ctx, 11f), 0, UiTheme.dp(ctx, 2f))
+        })
+        panelPerf.addView(TextView(ctx).apply {
+            text = "Pílula de FPS, velocidade (%) e temperatura no topo direito."
+            textSize = 11.5f
+            setTextColor(UiTheme.ON_SURFACE_VARIANT)
+            setPadding(0, 0, 0, UiTheme.dp(ctx, 8f))
+        })
+        panelPerf.addView(
+            UiTheme.makeSegmented(
+                ctx,
+                listOf("Desligado" to 0, "FPS" to 1, "Completo" to 2),
+                getSelected = { prefTelemetryMode }
+            ) {
+                prefTelemetryMode = it
+                prefShowFps = (it > 0)
+                saveSettings()
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = UiTheme.dp(ctx, 10f)
+            }
+        )
+
         addToggleRow(
-            panelPerf, "Contador de FPS",
-            "Exibe taxa de quadros no canto superior da tela.",
-            prefShowFps
-        ) { prefShowFps = it }
+            panelPerf, "Auto-Save ao sair",
+            "Salva automaticamente no slot Auto-Save ao voltar ao Launcher.",
+            prefAutoSaveExit
+        ) { prefAutoSaveExit = it }
+
+        addToggleRow(
+            panelPerf, "Log de diagnóstico (CSV)",
+            "Grava métricas a 1 Hz em perf_diag_latest.csv para análise.",
+            prefPerfLogCsv
+        ) { prefPerfLogCsv = it }
+
+        panelPerf.addView(
+            UiTheme.makeActionBtn(
+                ctx, "Exportar último log CSV",
+                fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.SECONDARY,
+                strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 14f, padVDp = 10f, textSizeSp = 12.5f
+            ) { launchExportDiagCsv() },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = UiTheme.dp(ctx, 4f)
+                bottomMargin = UiTheme.dp(ctx, 4f)
+            }
+        )
 
         // --- TAB 3: ÁUDIO ---
         val panelAudio = LinearLayout(ctx).apply {
@@ -1614,7 +1966,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         ) { closeInGameMenu() }
         leftCol.addView(
             continueCard,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, UiTheme.dp(ctx, 118f))
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, UiTheme.dp(ctx, 88f))
         )
 
         val statesCaption = TextView(ctx).apply {
@@ -1646,6 +1998,49 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             }
         )
         leftCol.addView(stateBtnsRow)
+
+        val emuRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        inGameFastForwardBtn = UiTheme.makeActionBtn(
+            ctx, "⏩ Avanço 2x",
+            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 8f, padVDp = 9f, textSizeSp = 12f
+        ) {
+            fastForwardEnabled = !fastForwardEnabled
+            nativeSetEmulationSpeed(if (fastForwardEnabled) 2.0f else 1.0f)
+            refreshInGameMenuState()
+            updateTelemetryPill()
+        }
+        inGameResetBtn = UiTheme.makeActionBtn(
+            ctx, "↻ Reiniciar",
+            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 8f, padVDp = 9f, textSizeSp = 12f
+        ) {
+            if (!pendingResetConfirm) {
+                pendingResetConfirm = true
+                refreshInGameMenuState()
+            } else {
+                pendingResetConfirm = false
+                fastForwardEnabled = false
+                nativeSetEmulationSpeed(1.0f)
+                nativeResetGame()
+                closeInGameMenu()
+            }
+        }
+        emuRow.addView(inGameFastForwardBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        emuRow.addView(
+            inGameResetBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = UiTheme.dp(ctx, 8f)
+            }
+        )
+        leftCol.addView(
+            emuRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = UiTheme.dp(ctx, 8f)
+            }
+        )
 
         // Right column: Ajustes rápidos stacked list
         val rightCol = LinearLayout(ctx).apply {
@@ -1800,6 +2195,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(UiTheme.ON_SURFACE)
         }
+        stateSlotsAutoLoadBtn = UiTheme.makeActionBtn(
+            ctx, "Auto-Save",
+            fillColor = UiTheme.PRIMARY, textColor = UiTheme.ON_PRIMARY,
+            strokeColor = 0, radiusDp = 8f, padHDp = 14f, padVDp = 8f, textSizeSp = 12f
+        ) {
+            if (nativeLoadState(AUTO_SAVE_SLOT)) {
+                closeInGameMenu()
+            } else {
+                stateSlotsStatusText.text = "Nenhum Auto-Save disponível."
+            }
+        }.apply { visibility = View.GONE }
         val backBtn = UiTheme.makeActionBtn(
             ctx, "Voltar",
             fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
@@ -1812,6 +2218,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         ) { closeInGameMenu() }
 
         header.addView(stateSlotsTitleText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(
+            stateSlotsAutoLoadBtn,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = UiTheme.dp(ctx, 8f)
+            }
+        )
         header.addView(backBtn)
         header.addView(
             resumeBtn,
@@ -1940,8 +2352,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun openStateSlotsOverlay(saveMode: Boolean) {
         stateSlotsSaveMode = saveMode
+        pendingOverwriteSlot = -1
         inGameMenuOverlay.visibility = View.GONE
         stateSlotsTitleText.text = if (saveMode) "Salvar estado" else "Carregar estado"
+        stateSlotsAutoLoadBtn.visibility = if (!saveMode && nativeHasSaveState(AUTO_SAVE_SLOT)) View.VISIBLE else View.GONE
         stateSlotsBannerBox.background = UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 8f, 1f)
         stateSlotsStatusText.text = if (saveMode) {
             "Toque em um slot para salvar o momento atual com prévia."
@@ -1997,15 +2411,31 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             }
 
             if (stateSlotsSaveMode) {
+                val awaitingConfirm = (pendingOverwriteSlot == slot)
                 card.container.isEnabled = true
                 card.container.alpha = 1.0f
-                card.badgeLabel.text = if (hasState) "Salvo" else ""
-                card.hintLabel.text = if (hasState) "Toque para sobrescrever" else "Toque para salvar aqui"
-                card.hintLabel.setTextColor(if (hasState) UiTheme.ON_SURFACE_VARIANT else UiTheme.SECONDARY)
-                card.container.background = if (hasState) {
-                    UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.SECONDARY, 10f, 1.5f)
-                } else {
-                    UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 10f, 1f)
+                card.badgeLabel.text = when {
+                    awaitingConfirm -> "Confirmar?"
+                    hasState -> "Salvo"
+                    else -> ""
+                }
+                card.badgeLabel.setTextColor(if (awaitingConfirm) UiTheme.ERROR else UiTheme.TERTIARY)
+                card.hintLabel.text = when {
+                    awaitingConfirm -> "Toque novamente para sobrescrever"
+                    hasState -> "Toque para sobrescrever"
+                    else -> "Toque para salvar aqui"
+                }
+                card.hintLabel.setTextColor(
+                    when {
+                        awaitingConfirm -> UiTheme.ERROR
+                        hasState -> UiTheme.ON_SURFACE_VARIANT
+                        else -> UiTheme.SECONDARY
+                    }
+                )
+                card.container.background = when {
+                    awaitingConfirm -> UiTheme.rounded(this, UiTheme.ERROR_CONTAINER, UiTheme.ERROR, 10f, 1.8f)
+                    hasState -> UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.SECONDARY, 10f, 1.5f)
+                    else -> UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 10f, 1f)
                 }
             } else {
                 card.container.isEnabled = hasState
@@ -2024,6 +2454,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun onStateSlotClicked(slot: Int) {
         if (stateSlotsSaveMode) {
+            if (nativeHasSaveState(slot) && pendingOverwriteSlot != slot) {
+                pendingOverwriteSlot = slot
+                stateSlotsBannerBox.background = UiTheme.rounded(this, UiTheme.ERROR_CONTAINER, UiTheme.ERROR, 8f, 1.2f)
+                stateSlotsStatusText.setTextColor(UiTheme.ON_ERROR_CONTAINER)
+                stateSlotsStatusText.text = "Slot $slot já possui um estado salvo. Toque novamente para sobrescrever."
+                refreshStateSlotsUI()
+                return
+            }
+            pendingOverwriteSlot = -1
             if (!nativeSaveState(slot)) {
                 stateSlotsStatusText.text = "Não foi possível salvar no Slot $slot."
                 return
@@ -2059,10 +2498,29 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         inGameMenuToggleTouchLabel.text = if (touchVisible) "Ocultar controles" else "Mostrar controles"
         val gameName = selectedGameFile?.name ?: ""
         inGameMenuStatusText.text = if (gameName.isNotEmpty()) "● Jogo pausado • $gameName" else "● Jogo pausado"
+        if (::inGameFastForwardBtn.isInitialized) {
+            inGameFastForwardBtn.text = if (fastForwardEnabled) "⏩ Avanço 2x: ON" else "⏩ Avanço 2x"
+            inGameFastForwardBtn.background = if (fastForwardEnabled) {
+                UiTheme.rounded(this, UiTheme.PRIMARY, 0, 8f, 0f)
+            } else {
+                UiTheme.rounded(this, UiTheme.SURFACE_HIGH, UiTheme.OUTLINE_VARIANT, 8f, 1f)
+            }
+            inGameFastForwardBtn.setTextColor(if (fastForwardEnabled) UiTheme.ON_PRIMARY else UiTheme.ON_SURFACE)
+        }
+        if (::inGameResetBtn.isInitialized) {
+            inGameResetBtn.text = if (pendingResetConfirm) "Confirmar reset?" else "↻ Reiniciar"
+            inGameResetBtn.background = if (pendingResetConfirm) {
+                UiTheme.rounded(this, UiTheme.ERROR_CONTAINER, UiTheme.ERROR, 8f, 1.2f)
+            } else {
+                UiTheme.rounded(this, UiTheme.SURFACE_HIGH, UiTheme.OUTLINE_VARIANT, 8f, 1f)
+            }
+            inGameResetBtn.setTextColor(if (pendingResetConfirm) UiTheme.ON_ERROR_CONTAINER else UiTheme.ON_SURFACE)
+        }
     }
 
     private fun openInGameMenu() {
         if (!gameStarted || isStopping) return
+        pendingResetConfirm = false
         captureGameThumbnail { bmp ->
             if (bmp != null) pendingStateThumbnail = bmp
         }
@@ -2073,6 +2531,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun closeInGameMenu() {
+        pendingResetConfirm = false
+        pendingOverwriteSlot = -1
         stateSlotsOverlay.visibility = View.GONE
         inGameMenuOverlay.visibility = View.GONE
         hideSystemUI()
@@ -2083,6 +2543,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun exitGameToLauncher(openSettings: Boolean) {
         if (!gameStarted || isStopping) return
+        if (prefAutoSaveExit) {
+            nativeSaveState(AUTO_SAVE_SLOT)
+            saveThumbnailToDisk(AUTO_SAVE_SLOT, pendingStateThumbnail)
+        }
+        fastForwardEnabled = false
+        nativeSetEmulationSpeed(1.0f)
         isStopping = true
         telemetryHandler.removeCallbacks(telemetryRunnable)
         stopAdpfSession()
@@ -2090,6 +2556,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         inGameMenuOverlay.visibility = View.GONE
         touchOverlay.visibility = View.GONE
         inGameSettingsBtn.visibility = View.GONE
+        inGameTelemetryPill.visibility = View.GONE
         launcherScreen.visibility = View.VISIBLE
         gamePathText.text = "Encerrando jogo..."
         pickGameBtn.isEnabled = false
@@ -2273,11 +2740,47 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         startActivityForResult(intent, REQ_IMPORT_SAVES)
     }
 
+    private fun launchExportDiagCsv() {
+        val extDir = getExternalFilesDir(null) ?: filesDir
+        val csvFile = File(extDir, "user/Logs/perf_diag_latest.csv")
+        if (!csvFile.exists() || csvFile.length() == 0L) {
+            showNativeError("Nenhum log CSV gravado ainda. Ative \"Log de diagnóstico (CSV)\" e jogue uma partida primeiro.")
+            return
+        }
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(Date())
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/csv"
+            putExtra(Intent.EXTRA_TITLE, "ZeroGravity-Diag-$stamp.csv")
+        }
+        startActivityForResult(intent, REQ_EXPORT_DIAG_CSV)
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
+
+        if (requestCode == REQ_EXPORT_DIAG_CSV) {
+            val extDir = getExternalFilesDir(null) ?: filesDir
+            val csvFile = File(extDir, "user/Logs/perf_diag_latest.csv")
+            thread(name = "ExportDiagCsvThread") {
+                val msg = try {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        csvFile.inputStream().use { inp -> inp.copyTo(out) }
+                    } ?: error("Não foi possível abrir o destino.")
+                    null
+                } catch (e: Exception) {
+                    "Erro ao exportar CSV: ${e.message}"
+                }
+                runOnUiThread {
+                    if (msg != null) showNativeError(msg)
+                    else gamePathText.text = "Log diagnóstico CSV exportado com sucesso!"
+                }
+            }
+            return
+        }
 
         if (requestCode == REQ_EXPORT_SAVES) {
             val extDir = getExternalFilesDir(null) ?: filesDir
@@ -2466,6 +2969,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         gameStarted = true
+        fastForwardEnabled = false
+        nativeSetEmulationSpeed(1.0f)
         stateSlotsOverlay.visibility = View.GONE
         inGameMenuOverlay.visibility = View.GONE
         settingsOverlay.visibility = View.GONE
@@ -2475,6 +2980,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         applyExtraHudButtonsVisibility()
         touchOverlay.visibility = if (touchVisible) View.VISIBLE else View.GONE
         inGameSettingsBtn.visibility = View.VISIBLE
+        updateTelemetryPill()
         hideSystemUI()
         applyNativeSettingsNow()
         telemetryHandler.removeCallbacks(telemetryRunnable)
@@ -3190,6 +3696,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (fromGame) {
             inGameMenuOverlay.visibility = View.GONE
             inGameSettingsBtn.visibility = View.GONE
+            inGameTelemetryPill.visibility = View.GONE
             editorGridView.drawSolidBackdrop = false
         } else {
             settingsOverlay.visibility = View.GONE
@@ -3234,6 +3741,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (editOpenedFromGame) {
             touchOverlay.visibility = if (touchVisible) View.VISIBLE else View.GONE
             inGameSettingsBtn.visibility = View.VISIBLE
+            updateTelemetryPill()
             inGameMenuOverlay.visibility = View.VISIBLE
             if (save) inGameMenuStatusText.text = "● Layout dos controles salvo"
         } else {
@@ -3649,7 +4157,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         Log.i(TAG, "onDestroy")
         telemetryHandler.removeCallbacks(telemetryRunnable)
         stopAdpfSession()
-        nativeStopGame()
+        nativeRequestStop()
         super.onDestroy()
     }
 

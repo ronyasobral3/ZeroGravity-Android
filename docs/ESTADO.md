@@ -3,9 +3,9 @@
 - Commit do SR-Source: 2255352843855fbf41644bbd3f01aa1be92c2ee3 (branch `android-mvp`)
 - Máquina (CPU, GPU, RAM): a preencher
 - Celular (modelo, chip, Android): 23117RA68G (emerald_global), MT6789 (mt6789), Android 16 (`arm64-v8a`)
-- Tarefa atual: **`v0.6.0` (Fase 1) implementada e instalada no aparelho para validação** — inclui nova UI **Electric Indigo & Carbon**, 3 slots visuais de Save State (`PixelCopy`), perfis de controle (`GameCube puro` / `GC + Wiimote` / `Classic`), aba **Áudio** (*Audio Stretching*, volume, latência), *Deadzone*, vibração tátil, gatilhos `AXIS_BRAKE`/`AXIS_GAS`, botões opcionais no HUD (`Z`, `D-Pad`, `C-Stick`) e Memory Card GC (`GCI Folder`)
+- Tarefa atual: **`v0.7.0` (Fase 2) implementada, instalada e verificada visualmente no aparelho** — inclui perfis de precisão gráfica (`Desempenho`/`Equilibrado`/`Precisão`), compilação de shaders (`Assíncrono`/`Híbrido`/`Síncrono`), filtro anisotrópico (`1x–16x`), Widescreen Hack, VSync, Fast-Forward `2x`, Reset, confirmação ao sobrescrever Save State, Auto-Save (Slot 8), pílula de telemetria nativa no HUD, interruptor + exportação de log CSV, banner de `Host_Error()`, `onDestroy()` não bloqueante e Vulkan `required="false"`
 - Bloqueio atual: nenhum
-- Próximo passo: Teste de gameplay da `v0.6.0` no aparelho pelo usuário (inclusive testando perfil `GameCube puro` e *Audio Stretching*), seguido de commit/push e publicação da Release `v0.6.0` no GitHub (e depois Fase 2: `v0.7.0`)
+- Próximo passo: Commit local da `v0.7.0` (ou publicação da Release `v0.7.0` no GitHub) e avanço para a **Fase 3 (`v0.8.0` — Biblioteca multi-jogos, SAF Zero-Cópia via File Descriptor e configurações por jogo)**
 
 ## Tarefas
 | ID | Status | Log | Observações |
@@ -46,6 +46,6 @@
 
 ## Tarefas futuras (Roadmap aprovado)
 - **Fase 1 (`v0.6.0`) — concluída (em teste no aparelho):** Perfis de entrada configuráveis (GameCube puro vs. GC + Wiimote vs. Classic Controller), *Audio Stretching* + volume/latência, `AXIS_BRAKE`/`AXIS_GAS` + *deadzone* + vibração tátil, botões opcionais no HUD (`Z`, `D-Pad`, `C-Stick`) e Memory Card GC (`GCI Folder`).
-- **Fase 2 (`v0.7.0`):** Perfis de precisão gráfica (`Desempenho` / `Equilibrado` / `Precisão`), seleção de modo de shaders / anisotrópico / widescreen hack, Fast-Forward e Reset no Menu Rápido, overlay de telemetria nativo + interruptor do log CSV, e tratamento de erros `Host_Error()` via JNI + Vulkan `required="false"`.
+- **Fase 2 (`v0.7.0`) — concluída (instalada e validada no aparelho):** Perfis de precisão gráfica (`Desempenho` / `Equilibrado` / `Precisão`), modo de shaders / anisotrópico / widescreen hack / VSync, Fast-Forward `2x` e Reset no Menu Rápido, confirmação ao sobrescrever Save State + Auto-Save (Slot 8), pílula de telemetria nativa + interruptor/exportação de CSV, `Host_Error()` via JNI, `onDestroy()` não bloqueante e Vulkan `required="false"`.
 - **Fase 3 (`v0.8.0`):** Biblioteca de pasta de jogos + lista de recentes com metadados via `DiscIO`, abertura sem cópia via `ParcelFileDescriptor` (SAF) e configurações por jogo.
 - **Fase 4 (`v0.9.0+`):** Modularização do `MainActivity.kt`, drivers Vulkan customizados (Adreno / Turnip), multi-jogador (Portas 1–4), cheats (Gecko/AR) e R8/ProGuard.

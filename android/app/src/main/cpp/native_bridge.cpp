@@ -37,6 +37,7 @@
 #include "Core/HW/EXI/EXI_Device.h"
 #include "Core/HW/GCPad.h"
 #include "Core/HW/GCPadEmu.h"
+#include "Core/HW/ProcessorInterface.h"
 #include "Core/HW/SI/SI_Device.h"
 #include "Core/HW/Wiimote.h"
 #include "Core/HW/WiimoteEmu/ExtensionPort.h"
@@ -104,11 +105,25 @@ std::thread g_emu_host_thread;
 std::string g_user_dir;
 std::string g_gfx_backend = "Vulkan";
 std::atomic<int> g_controller_profile{1};  // 0=GC pure, 1=GC+Wiimote, 2=Classic Controller
+std::atomic<bool> g_perf_log_csv_enabled{false};
 std::atomic<int> g_batt_temp_deci_c{0};
 std::atomic<int> g_batt_pct{-1};
 std::atomic<int> g_thermal_status{-1};
 std::atomic<int> g_cpu_tid{0};
 std::atomic<double> g_latest_fps{60.0};
+std::atomic<double> g_latest_vps{60.0};
+std::atomic<double> g_latest_speed_pct{100.0};
+std::mutex g_error_mutex;
+std::string g_last_error;
+
+void RecordNativeError(const std::string& msg)
+{
+  if (msg.empty())
+    return;
+  LOGE("[Host_Error] %s", msg.c_str());
+  std::lock_guard<std::mutex> lock(g_error_mutex);
+  g_last_error = msg;
+}
 
 std::vector<int> CollectEmulationThreadIds()
 {
@@ -386,7 +401,10 @@ std::unique_ptr<GBAHostInterface> Host_CreateGBAHost(std::weak_ptr<HW::GBA::Core
   return nullptr;
 }
 void Host_UpdateProgressDialog(const char*, int, int) {}
-void Host_Error(const std::string&) {}
+void Host_Error(const std::string& msg)
+{
+  RecordNativeError(msg);
+}
 
 extern "C" {
 
@@ -606,7 +624,13 @@ Java_com_zerogravity_android_MainActivity_nativeApplySettings(JNIEnv* env, jobje
                                                               jint controller_profile,
                                                               jboolean audio_stretch,
                                                               jint audio_volume,
-                                                              jint audio_latency_ms)
+                                                              jint audio_latency_ms,
+                                                              jint graphics_profile,
+                                                              jint shader_mode,
+                                                              jint anisotropy_level,
+                                                              jboolean widescreen_hack,
+                                                              jboolean vsync,
+                                                              jboolean perf_log_csv)
 {
   const std::string requested_gfx = JStringToStd(env, j_gfx_backend);
   if (requested_gfx == "Vulkan" || requested_gfx == "OGL")
@@ -618,6 +642,11 @@ Java_com_zerogravity_android_MainActivity_nativeApplySettings(JNIEnv* env, jobje
   const int clamped_clock = std::clamp(static_cast<int>(cpu_clock_pct), 50, 150);
   const int clamped_vol = std::clamp(static_cast<int>(audio_volume), 0, 100);
   const int clamped_lat = std::clamp(static_cast<int>(audio_latency_ms), 20, 120);
+  const int clamped_gfx_prof = std::clamp(static_cast<int>(graphics_profile), 0, 2);
+  const int clamped_shader = std::clamp(static_cast<int>(shader_mode), 0, 2);
+  const int clamped_aniso = std::clamp(static_cast<int>(anisotropy_level), 0, 4);
+
+  g_perf_log_csv_enabled.store(static_cast<bool>(perf_log_csv), std::memory_order_relaxed);
 
   AspectMode aspect = AspectMode::ForceWide;
   bool widescreen = true;
@@ -645,12 +674,39 @@ Java_com_zerogravity_android_MainActivity_nativeApplySettings(JNIEnv* env, jobje
     break;
   }
 
+  ShaderCompilationMode sc_mode = ShaderCompilationMode::AsynchronousSkipRendering;
+  switch (clamped_shader)
+  {
+  case 1:
+    sc_mode = ShaderCompilationMode::AsynchronousUberShaders;
+    break;
+  case 2:
+    sc_mode = ShaderCompilationMode::Synchronous;
+    break;
+  default:
+    sc_mode = ShaderCompilationMode::AsynchronousSkipRendering;
+    break;
+  }
+
+  // Graphics accuracy preset: 0=Performance, 1=Balanced, 2=Accuracy
+  const bool efb_access = (clamped_gfx_prof == 2);
+  const bool defer_efb = (clamped_gfx_prof != 2);
+  const bool skip_efb_ram = (clamped_gfx_prof != 2);
+  const bool skip_xfb_ram = (clamped_gfx_prof != 2);
+  const bool imm_xfb = (clamped_gfx_prof != 2);
+  const bool emu_fmt = (clamped_gfx_prof >= 1);
+
   Config::SetBaseOrCurrent(Config::MAIN_GFX_BACKEND, g_gfx_backend);
   Config::SetBaseOrCurrent(Config::GFX_PREFER_GLES, g_gfx_backend == "OGL");
   Config::SetBaseOrCurrent(Config::GFX_EFB_SCALE, clamped_scale);
   Config::SetBaseOrCurrent(Config::GFX_ASPECT_RATIO, aspect);
   Config::SetBaseOrCurrent(Config::SYSCONF_WIDESCREEN, widescreen);
+  Config::SetBaseOrCurrent(Config::GFX_WIDESCREEN_HACK, static_cast<bool>(widescreen_hack));
+  Config::SetBaseOrCurrent(Config::GFX_VSYNC, static_cast<bool>(vsync));
   Config::SetBaseOrCurrent(Config::GFX_SHOW_FPS, static_cast<bool>(show_fps));
+  Config::SetBaseOrCurrent(Config::GFX_SHADER_COMPILATION_MODE, sc_mode);
+  Config::SetBaseOrCurrent(Config::GFX_ENHANCE_MAX_ANISOTROPY,
+                           static_cast<AnisotropicFilteringMode>(clamped_aniso));
   Config::SetBaseOrCurrent(Config::MAIN_OVERCLOCK_ENABLE, clamped_clock != 100);
   Config::SetBaseOrCurrent(Config::MAIN_OVERCLOCK, static_cast<float>(clamped_clock) / 100.0f);
   Config::SetBaseOrCurrent(Config::GFX_HACK_VI_SKIP, static_cast<bool>(vbi_skip));
@@ -661,18 +717,88 @@ Java_com_zerogravity_android_MainActivity_nativeApplySettings(JNIEnv* env, jobje
   Config::SetBaseOrCurrent(Config::MAIN_AUDIO_LATENCY, clamped_lat);
   Config::SetBaseOrCurrent(Config::MAIN_SLOT_A,
                            ExpansionInterface::EXIDeviceType::MemoryCardFolder);
+  Config::SetBaseOrCurrent(Config::GFX_HACK_EFB_ACCESS_ENABLE, efb_access);
+  Config::SetBaseOrCurrent(Config::GFX_HACK_DEFER_EFB_COPIES, defer_efb);
+  Config::SetBaseOrCurrent(Config::GFX_HACK_SKIP_EFB_COPY_TO_RAM, skip_efb_ram);
+  Config::SetBaseOrCurrent(Config::GFX_HACK_SKIP_XFB_COPY_TO_RAM, skip_xfb_ram);
+  Config::SetBaseOrCurrent(Config::GFX_HACK_IMMEDIATE_XFB, imm_xfb);
   Config::SetBaseOrCurrent(Config::GFX_FAST_DEPTH_CALC, true);
   Config::SetBaseOrCurrent(Config::GFX_HACK_FAST_TEXTURE_SAMPLING, true);
-  Config::SetBaseOrCurrent(Config::GFX_HACK_EFB_EMULATE_FORMAT_CHANGES, false);
+  Config::SetBaseOrCurrent(Config::GFX_HACK_EFB_EMULATE_FORMAT_CHANGES, emu_fmt);
   Config::SetBaseOrCurrent(Config::GFX_ENHANCE_ARBITRARY_MIPMAP_DETECTION, false);
   ApplyControllerProfile(static_cast<int>(controller_profile));
 
-  LOGI("nativeApplySettings: gfx=%s scale=%dx aspect=%d widescreen=%d show_fps=%d cpu_clock=%d%% "
-       "vbi_skip=%d gpu_tex=%d ctrl_profile=%d audio_stretch=%d vol=%d%% lat=%dms",
+  LOGI("nativeApplySettings: gfx=%s scale=%dx aspect=%d ws_hack=%d vsync=%d gfx_prof=%d "
+       "shader=%d aniso=%d cpu_clock=%d%% vbi=%d gpu_tex=%d ctrl=%d stretch=%d vol=%d%% lat=%dms csv=%d",
        g_gfx_backend.c_str(), clamped_scale, static_cast<int>(aspect),
-       widescreen ? 1 : 0, show_fps ? 1 : 0, clamped_clock,
+       widescreen_hack ? 1 : 0, vsync ? 1 : 0, clamped_gfx_prof,
+       clamped_shader, clamped_aniso, clamped_clock,
        vbi_skip ? 1 : 0, gpu_tex_decode ? 1 : 0, static_cast<int>(controller_profile),
-       audio_stretch ? 1 : 0, clamped_vol, clamped_lat);
+       audio_stretch ? 1 : 0, clamped_vol, clamped_lat, perf_log_csv ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_com_zerogravity_android_MainActivity_nativeSetEmulationSpeed(JNIEnv*, jobject, jfloat speed)
+{
+  const float clamped = std::clamp(static_cast<float>(speed), 0.25f, 4.0f);
+  Config::SetBaseOrCurrent(Config::MAIN_EMULATION_SPEED, clamped);
+  LOGI("nativeSetEmulationSpeed: %.2fx", clamped);
+}
+
+JNIEXPORT void JNICALL
+Java_com_zerogravity_android_MainActivity_nativeResetGame(JNIEnv*, jobject)
+{
+  if (!g_running.load())
+    return;
+  auto& system = Core::System::GetInstance();
+  if (!Core::IsRunning(system))
+    return;
+  LOGI("nativeResetGame: ResetButton_Tap");
+  system.GetProcessorInterface().ResetButton_Tap();
+}
+
+JNIEXPORT jdoubleArray JNICALL
+Java_com_zerogravity_android_MainActivity_nativeGetLatestMetrics(JNIEnv* env, jobject)
+{
+  jdouble vals[3] = {
+      g_latest_fps.load(std::memory_order_relaxed),
+      g_latest_vps.load(std::memory_order_relaxed),
+      g_latest_speed_pct.load(std::memory_order_relaxed),
+  };
+  jdoubleArray arr = env->NewDoubleArray(3);
+  if (arr)
+    env->SetDoubleArrayRegion(arr, 0, 3, vals);
+  return arr;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_zerogravity_android_MainActivity_nativeConsumeLastError(JNIEnv* env, jobject)
+{
+  std::string err;
+  {
+    std::lock_guard<std::mutex> lock(g_error_mutex);
+    if (g_last_error.empty())
+      return nullptr;
+    err = std::move(g_last_error);
+    g_last_error.clear();
+  }
+  return env->NewStringUTF(err.c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_zerogravity_android_MainActivity_nativeRequestStop(JNIEnv*, jobject)
+{
+  LOGI("nativeRequestStop (non-blocking)");
+  g_running.store(false);
+  g_buttons.store(0, std::memory_order_relaxed);
+  g_stick_x.store(0.0f, std::memory_order_relaxed);
+  g_stick_y.store(0.0f, std::memory_order_relaxed);
+  g_cstick_x.store(0.0f, std::memory_order_relaxed);
+  g_cstick_y.store(0.0f, std::memory_order_relaxed);
+  g_l_analog.store(0.0f, std::memory_order_relaxed);
+  g_r_analog.store(0.0f, std::memory_order_relaxed);
+  g_surface_cv.notify_all();
+  g_dispatch_event.Set();
 }
 
 JNIEXPORT jintArray JNICALL
@@ -734,7 +860,7 @@ Java_com_zerogravity_android_MainActivity_nativeStartGame(JNIEnv* env, jobject, 
     auto boot = BootParameters::GenerateFromFile(game_path);
     if (!boot)
     {
-      LOGE("BootParameters::GenerateFromFile failed for %s", game_path.c_str());
+      RecordNativeError("Não foi possível ler a imagem de disco selecionada (arquivo corrompido ou formato incompatível).");
       g_running.store(false);
       return;
     }
@@ -746,7 +872,7 @@ Java_com_zerogravity_android_MainActivity_nativeStartGame(JNIEnv* env, jobject, 
     LOGI("Calling BootManager::BootCore (JITARM64 + %s)...", g_gfx_backend.c_str());
     if (!BootManager::BootCore(system, std::move(boot), wsi))
     {
-      LOGE("BootManager::BootCore FAILED!");
+      RecordNativeError("Falha ao inicializar o núcleo com " + g_gfx_backend + ". Tente alternar para OpenGL ES nas Configurações.");
       g_running.store(false);
       return;
     }
@@ -760,10 +886,14 @@ Java_com_zerogravity_android_MainActivity_nativeStartGame(JNIEnv* env, jobject, 
       g_cpu_tid.store(static_cast<int>(syscall(SYS_gettid)), std::memory_order_relaxed);
     });
 
-    // Open diagnostic CSV log in user/Logs/perf_diag_latest.csv
+    // Open diagnostic CSV log only when enabled in Settings
     const std::string diag_path = g_user_dir + "Logs/perf_diag_latest.csv";
-    File::CreateFullPath(diag_path);
-    std::FILE* diag_fp = std::fopen(diag_path.c_str(), "w");
+    std::FILE* diag_fp = nullptr;
+    if (g_perf_log_csv_enabled.load(std::memory_order_relaxed))
+    {
+      File::CreateFullPath(diag_path);
+      diag_fp = std::fopen(diag_path.c_str(), "w");
+    }
     if (diag_fp)
     {
       std::time_t now_t = std::time(nullptr);
@@ -835,9 +965,11 @@ Java_com_zerogravity_android_MainActivity_nativeStartGame(JNIEnv* env, jobject, 
         const char* core_name = jit_core ? jit_core->GetName() : "none";
         const auto& perf = system.GetPerfMetrics();
         const double fps = perf.GetFPS();
-        g_latest_fps.store(fps, std::memory_order_relaxed);
         const double vps = perf.GetVPS();
         const double speed_pct = perf.GetSpeed() * 100.0;
+        g_latest_fps.store(fps, std::memory_order_relaxed);
+        g_latest_vps.store(vps, std::memory_order_relaxed);
+        g_latest_speed_pct.store(speed_pct, std::memory_order_relaxed);
         const double max_speed_pct = perf.GetMaxSpeed() * 100.0;
         const u32 efb_w = perf.GetEFBWidth();
         const u32 efb_h = perf.GetEFBHeight();
