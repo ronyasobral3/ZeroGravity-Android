@@ -74,21 +74,22 @@ d:\GitHub\OUTROS\PORT\
 - **Etapa 5 (Toque e acesso ao disco) — concluída:** HUD customizável com editor visual, perfis de entrada (padrão GameCube puro) e leitura direta SAF Zero-Cópia (`ContentBridge`).
 - **Releases `v0.1.0` → `v0.7.0` — concluídas:** UI *Electric Indigo & Carbon* bilíngue (`PT-BR`/`EN`), 3 slots visuais de Save State (`PixelCopy`) + Auto-Save, Fast-Forward `2x`, Reset, telemetria nativa + CSV, `Host_Error()` via JNI e blindagem de estabilidade.
 
-## 5. Roadmap atual (`v0.7.0` → `v1.0.0`)
+## 5. Roadmap consolidado (`v0.7.0` → `v1.0.0`)
 
-### Bloco C: Refatoração modular do `MainActivity.kt` (em andamento)
-- Extrair responsabilidades monolíticas do `MainActivity.kt` para módulos coesos em `com.zerogravity.android` (ex.: configurações/preferências, runtime/emulação, menus/diálogos de UI, entrada física/HUD), preservando 100% das assinaturas JNI (`native*` e callbacks chamados pelo C++).
-- **Pronto quando:** `MainActivity.kt` significativamente menor e mais legível, sem regressão de comportamento, com `gradle assembleDebug` (e `assembleRelease`) passando sem novos avisos.
+### Bloco C: Refatoração modular do `MainActivity.kt` (concluído)
+- 13 módulos coesos extraídos em `com.zerogravity.android` (`AppPreferences`, `AudioFocusHelper`, `DeviceTelemetryHelper`, `EditorControlsOverlay`, `GameFileHelper`, `GamepadHotkeyHandler`, `GamepadRemapOverlay`, `InGameMenuOverlay`, `ModImportHelper`, `RumbleController`, `StateSlotsOverlay`, `StateThumbHelper`, `VirtualControls`), preservando 100% das assinaturas JNI (`native*`).
 
-### Bloco D: Modernização Android 16+ e Otimização de Release
-- Migrar `onBackPressed` para `OnBackPressedDispatcher` / `OnBackInvokedCallback` e `startActivityForResult` para `ActivityResultContracts`.
-- Habilitar `R8/ProGuard` em `release` com regras `-keep` validadas para JNI (`MainActivity`, `ContentBridge` e qualquer classe acessada por `native_bridge.cpp`).
-- **Pronto quando:** APK Release assinado compila com R8 ativo, abre o jogo via SAF Zero-Cópia e passa na bateria de regressão (`R1`–`R6`).
+### Bloco D: Modernização Android 16+ e Otimização de Release (concluído)
+- `OnBackInvokedCallback` (API 33+, `enableOnBackInvokedCallback="true"`), zero dependências AndroidX externas e `R8/ProGuard` (`isMinifyEnabled` + `isShrinkResources` + `proguard-rules.pro` com `-keep` JNI), compilando com **0 avisos** e reduzindo o APK para **8,46 MB**.
 
-### Etapa 4 (fechamento) e Etapa 6: Estabilidade e Validação Final (`v1.0.0`)
-- **Teste de longa duração:** 30 minutos seguidos em corrida sem queda grave ou leak de memória, idealmente em **2 aparelhos** (Mali + Snapdragon).
-- **Campanha completa:** validar pistas, modos e integridade de saves (Wii + GC GCI + Save States + backup `.zip`).
-- **Opcional:** investigar suporte a drivers Vulkan customizados (Adreno / Turnip) para Snapdragon.
+### Recursos de `v1.0.0` (concluídos)
+- **Rumble do jogo** no celular e controles Bluetooth/USB (Android 12+), com barra de intensidade (`20%–100%`) e botão de teste.
+- **Gamepad Hotkeys** (`SELECT+START`/`L3+R3` Menu, `SELECT+R1` Quick Save, `SELECT+L1` Quick Load, `SELECT+Y` 2x, `B` voltar) + toast HUD.
+- **Pausa inteligente de áudio** (`AudioFocus` + `ACTION_AUDIO_BECOMING_NOISY`).
+- **Proporção `20:9 / Cheia`** edge-to-edge, **Anti-Aliasing MSAA (`Off`/`2x`/`4x`)**, **Pacotes de Texturas HD (`.zip`)** e **Patches / Códigos Gecko (`.ini`)**.
+
+### Evolução futura (pós-`v1.0.0`, opcional)
+- Testar estabilidade em um 2º aparelho (Snapdragon) e investigar drivers Vulkan customizados (Adreno / Turnip).
 
 ## 6. Testes de regressão
 

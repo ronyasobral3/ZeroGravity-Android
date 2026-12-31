@@ -20,6 +20,13 @@ data class AppSettings(
     var hapticFeedback: Boolean = true,
     var gameRumble: Boolean = true,
     var rumbleIntensityPct: Int = 80,
+    var gamepadHotkeys: Boolean = true,
+    var audioFocusPause: Boolean = true,
+    var displayCutout: Boolean = true,
+    var msaaLevel: Int = 0,          // 0=Off (1x), 1=2x, 2=4x
+    var hiresTextures: Boolean = false,
+    var cacheHiresTextures: Boolean = false,
+    var enableCheats: Boolean = false,
     var showTouchZ: Boolean = false,
     var showTouchDpad: Boolean = false,
     var showTouchCstick: Boolean = false,
@@ -59,6 +66,13 @@ object AppPreferences {
     private const val KEY_HAPTIC_FEEDBACK = "pref_haptic_feedback"
     private const val KEY_GAME_RUMBLE = "pref_game_rumble"
     private const val KEY_RUMBLE_INTENSITY_PCT = "pref_rumble_intensity_pct"
+    private const val KEY_GAMEPAD_HOTKEYS = "pref_gamepad_hotkeys"
+    private const val KEY_AUDIO_FOCUS_PAUSE = "pref_audio_focus_pause"
+    private const val KEY_DISPLAY_CUTOUT = "pref_display_cutout"
+    private const val KEY_MSAA_LEVEL = "pref_msaa_level"
+    private const val KEY_HIRES_TEXTURES = "pref_hires_textures"
+    private const val KEY_CACHE_HIRES_TEXTURES = "pref_cache_hires_textures"
+    private const val KEY_ENABLE_CHEATS = "pref_enable_cheats"
     private const val KEY_SHOW_TOUCH_Z = "pref_show_touch_z"
     private const val KEY_SHOW_TOUCH_DPAD = "pref_show_touch_dpad"
     private const val KEY_SHOW_TOUCH_CSTICK = "pref_show_touch_cstick"
@@ -95,6 +109,13 @@ object AppPreferences {
             hapticFeedback = prefs.getBoolean(KEY_HAPTIC_FEEDBACK, true),
             gameRumble = prefs.getBoolean(KEY_GAME_RUMBLE, true),
             rumbleIntensityPct = prefs.getInt(KEY_RUMBLE_INTENSITY_PCT, 80).coerceIn(20, 100),
+            gamepadHotkeys = prefs.getBoolean(KEY_GAMEPAD_HOTKEYS, true),
+            audioFocusPause = prefs.getBoolean(KEY_AUDIO_FOCUS_PAUSE, true),
+            displayCutout = prefs.getBoolean(KEY_DISPLAY_CUTOUT, true),
+            msaaLevel = prefs.getInt(KEY_MSAA_LEVEL, 0).coerceIn(0, 2),
+            hiresTextures = prefs.getBoolean(KEY_HIRES_TEXTURES, false),
+            cacheHiresTextures = prefs.getBoolean(KEY_CACHE_HIRES_TEXTURES, false),
+            enableCheats = prefs.getBoolean(KEY_ENABLE_CHEATS, false),
             showTouchZ = prefs.getBoolean(KEY_SHOW_TOUCH_Z, false),
             showTouchDpad = prefs.getBoolean(KEY_SHOW_TOUCH_DPAD, false),
             showTouchCstick = prefs.getBoolean(KEY_SHOW_TOUCH_CSTICK, false),
@@ -129,6 +150,13 @@ object AppPreferences {
             .putBoolean(KEY_HAPTIC_FEEDBACK, s.hapticFeedback)
             .putBoolean(KEY_GAME_RUMBLE, s.gameRumble)
             .putInt(KEY_RUMBLE_INTENSITY_PCT, s.rumbleIntensityPct)
+            .putBoolean(KEY_GAMEPAD_HOTKEYS, s.gamepadHotkeys)
+            .putBoolean(KEY_AUDIO_FOCUS_PAUSE, s.audioFocusPause)
+            .putBoolean(KEY_DISPLAY_CUTOUT, s.displayCutout)
+            .putInt(KEY_MSAA_LEVEL, s.msaaLevel)
+            .putBoolean(KEY_HIRES_TEXTURES, s.hiresTextures)
+            .putBoolean(KEY_CACHE_HIRES_TEXTURES, s.cacheHiresTextures)
+            .putBoolean(KEY_ENABLE_CHEATS, s.enableCheats)
             .putBoolean(KEY_SHOW_TOUCH_Z, s.showTouchZ)
             .putBoolean(KEY_SHOW_TOUCH_DPAD, s.showTouchDpad)
             .putBoolean(KEY_SHOW_TOUCH_CSTICK, s.showTouchCstick)

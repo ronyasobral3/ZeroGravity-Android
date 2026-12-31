@@ -63,6 +63,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         private const val REQ_EXPORT_SAVES = 1002
         private const val REQ_IMPORT_SAVES = 1003
         private const val REQ_EXPORT_DIAG_CSV = 1004
+        private const val REQ_IMPORT_TEXTURES = 1005
+        private const val REQ_IMPORT_PATCH = 1006
         private const val AUTO_SAVE_SLOT = 8
         private const val PREFS_NAME = AppPreferences.PREFS_NAME
         private const val KEY_GAME_PATH = AppPreferences.KEY_GAME_PATH
@@ -93,18 +95,57 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var editorGridView: EditorGridView
     private lateinit var touchOverlay: FrameLayout
     private lateinit var editorControlsOverlay: FrameLayout
-    private lateinit var editorCtrlNameText: TextView
-    private lateinit var editorScaleText: TextView
-    private lateinit var editorSnapBtn: TextView
+    private val editorControlsController by lazy {
+        EditorControlsOverlay(
+            context = this,
+            onAdjustScale = { delta -> adjustSelectedScale(delta) },
+            onToggleSnap = {
+                editorSnapToGrid = !editorSnapToGrid
+                editorGridView.showGrid = editorSnapToGrid
+                editorGridView.invalidate()
+                editorSnapToGrid
+            },
+            onResetLayout = { resetControlLayout() },
+            onSaveLayout = { exitControlLayoutEditor(save = true) }
+        )
+    }
     private lateinit var inGameSettingsBtn: ImageButton
     private lateinit var inGameTelemetryPill: TextView
+    private lateinit var inGameHudToast: TextView
     private lateinit var nativeErrorBanner: LinearLayout
     private lateinit var nativeErrorText: TextView
     private lateinit var inGameMenuOverlay: FrameLayout
-    private lateinit var inGameMenuStatusText: TextView
-    private lateinit var inGameMenuToggleTouchLabel: TextView
-    private lateinit var inGameFastForwardBtn: TextView
-    private lateinit var inGameResetBtn: TextView
+    private val inGameMenuController by lazy {
+        InGameMenuOverlay(
+            context = this,
+            onResume = { closeInGameMenu() },
+            onExitToLauncher = { openSettings -> exitGameToLauncher(openSettings) },
+            onOpenStateSlots = { saveMode -> openStateSlotsOverlay(saveMode) },
+            onToggleFastForward = {
+                fastForwardEnabled = !fastForwardEnabled
+                nativeSetEmulationSpeed(if (fastForwardEnabled) 2.0f else 1.0f)
+                refreshInGameMenuState()
+                updateTelemetryPill()
+            },
+            onResetClicked = {
+                if (!pendingResetConfirm) {
+                    pendingResetConfirm = true
+                    refreshInGameMenuState()
+                } else {
+                    pendingResetConfirm = false
+                    fastForwardEnabled = false
+                    nativeSetEmulationSpeed(1.0f)
+                    nativeResetGame()
+                    closeInGameMenu()
+                }
+            },
+            onToggleTouch = {
+                setTouchOverlayVisible(!touchVisible)
+                refreshInGameMenuState()
+            },
+            onEditControls = { enterControlLayoutEditor(fromGame = true) }
+        )
+    }
     private lateinit var stateSlotsOverlay: FrameLayout
     private val stateSlotsController by lazy {
         StateSlotsOverlay(
@@ -192,6 +233,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var prefHapticFeedback = true
     private var prefGameRumble = true
     private var prefRumbleIntensityPct = 80
+    private var prefGamepadHotkeys = true
+    private var prefAudioFocusPause = true
+    private var prefDisplayCutout = true
+    private var prefMsaaLevel = 0
+    private var prefHiresTextures = false
+    private var prefCacheHiresTextures = false
+    private var prefEnableCheats = false
     private var prefShowTouchZ = false
     private var prefShowTouchDpad = false
     private var prefShowTouchCstick = false
@@ -212,6 +260,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var touchCY = 0f
     private val telemetryHelper by lazy { DeviceTelemetryHelper(this, TAG) }
     private val rumbleController by lazy { RumbleController(this) }
+    private val hotkeyHandler = GamepadHotkeyHandler()
+    private val audioFocusHelper by lazy {
+        AudioFocusHelper(this) { reason -> onAudioPauseRequested(reason) }
+    }
+    private val hideHudToastRunnable = Runnable {
+        if (::inGameHudToast.isInitialized) {
+            inGameHudToast.visibility = View.GONE
+        }
+    }
     private var backInvokedCallback: OnBackInvokedCallback? = null
 
     private external fun nativeInit(
@@ -237,7 +294,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         anisotropyLevel: Int,
         widescreenHack: Boolean,
         vsync: Boolean,
-        perfLogCsv: Boolean
+        perfLogCsv: Boolean,
+        msaaLevel: Int,
+        hiresTextures: Boolean,
+        cacheHiresTextures: Boolean,
+        enableCheats: Boolean
     )
     private external fun nativeSetEmulationSpeed(speed: Float)
     private external fun nativeResetGame()
@@ -387,12 +448,101 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         nativeUpdateDeviceTelemetry(snap.tempDeciC, snap.batteryPct, snap.thermalStatus)
     }
 
+    private fun applyDisplayCutoutMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            @Suppress("DEPRECATION")
+            window.setDecorFitsSystemWindows(false)
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            window.attributes = lp
+            window.decorView.requestApplyInsets()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            window.attributes = lp
+        }
+    }
+
+    private fun showHudToast(message: String, accentColor: Int = UiTheme.TERTIARY) {
+        if (!::inGameHudToast.isInitialized) return
+        inGameHudToast.text = message
+        inGameHudToast.setTextColor(accentColor)
+        inGameHudToast.visibility = View.VISIBLE
+        telemetryHandler.removeCallbacks(hideHudToastRunnable)
+        telemetryHandler.postDelayed(hideHudToastRunnable, 1800L)
+    }
+
+    private fun onAudioPauseRequested(reason: AudioFocusHelper.PauseReason) {
+        if (!gameStarted || isStopping) return
+        if (inGameMenuOverlay.visibility == View.VISIBLE || stateSlotsOverlay.visibility == View.VISIBLE) return
+        openInGameMenu()
+        inGameMenuController.setStatusText(
+            when (reason) {
+                AudioFocusHelper.PauseReason.HEADPHONES_DISCONNECTED ->
+                    tr("● Pausado (fone desconectado)", "● Paused (headphones disconnected)")
+                AudioFocusHelper.PauseReason.AUDIO_FOCUS_LOST ->
+                    tr("● Pausado (áudio interrompido)", "● Paused (audio interrupted)")
+            }
+        )
+    }
+
+    private fun handleGamepadHotkeyAction(action: GamepadHotkeyHandler.Action) {
+        if (!gameStarted || isStopping) return
+        nativeSetButton(BTN_Z, false)
+        when (action) {
+            GamepadHotkeyHandler.Action.TOGGLE_MENU -> {
+                if (stateSlotsOverlay.visibility == View.VISIBLE) {
+                    closeStateSlotsToMenu()
+                } else if (inGameMenuOverlay.visibility == View.VISIBLE) {
+                    closeInGameMenu()
+                } else {
+                    openInGameMenu()
+                }
+            }
+            GamepadHotkeyHandler.Action.QUICK_SAVE -> {
+                if (nativeSaveState(1)) {
+                    captureGameThumbnail { bmp ->
+                        if (bmp != null) {
+                            pendingStateThumbnail = bmp
+                            saveThumbnailToDisk(1, bmp)
+                        }
+                    }
+                    showHudToast(tr("✓  Quick Save (Slot 1)", "✓  Quick Save (Slot 1)"), UiTheme.TERTIARY)
+                } else {
+                    showHudToast(tr("Falha no Quick Save", "Quick Save failed"), UiTheme.ERROR)
+                }
+            }
+            GamepadHotkeyHandler.Action.QUICK_LOAD -> {
+                if (nativeLoadState(1)) {
+                    if (inGameMenuOverlay.visibility == View.VISIBLE || stateSlotsOverlay.visibility == View.VISIBLE) {
+                        closeInGameMenu()
+                    }
+                    showHudToast(tr("✓  Quick Load (Slot 1)", "✓  Quick Load (Slot 1)"), UiTheme.SECONDARY)
+                } else {
+                    showHudToast(tr("Slot 1 vazio", "Slot 1 is empty"), UiTheme.ON_SURFACE_VARIANT)
+                }
+            }
+            GamepadHotkeyHandler.Action.TOGGLE_FAST_FORWARD -> {
+                fastForwardEnabled = !fastForwardEnabled
+                nativeSetEmulationSpeed(if (fastForwardEnabled) 2.0f else 1.0f)
+                updateTelemetryPill()
+                refreshInGameMenuState()
+                showHudToast(
+                    if (fastForwardEnabled) tr("⚡ Avanço rápido 2x", "⚡ Fast-Forward 2x")
+                    else tr("▶ Velocidade normal 1x", "▶ Normal speed 1x"),
+                    if (fastForwardEnabled) UiTheme.SECONDARY else UiTheme.ON_SURFACE
+                )
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ContentBridge.init(applicationContext)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         loadSettings()
+        applyDisplayCutoutMode()
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(UiTheme.BG)
@@ -477,6 +627,26 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 Gravity.TOP or Gravity.END
             ).apply {
                 setMargins(0, UiTheme.dp(this@MainActivity, 28f), UiTheme.dp(this@MainActivity, 62f), 0)
+            }
+        )
+
+        inGameHudToast = TextView(this).apply {
+            text = ""
+            textSize = 12f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(UiTheme.TERTIARY)
+            background = UiTheme.rounded(this@MainActivity, 0xDD1F1A1C.toInt(), UiTheme.OUTLINE_VARIANT, 10f, 1.2f)
+            setPadding(UiTheme.dp(this@MainActivity, 14f), UiTheme.dp(this@MainActivity, 7f), UiTheme.dp(this@MainActivity, 14f), UiTheme.dp(this@MainActivity, 7f))
+            visibility = View.GONE
+        }
+        root.addView(
+            inGameHudToast,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                setMargins(0, UiTheme.dp(this@MainActivity, 24f), 0, 0)
             }
         )
 
@@ -949,6 +1119,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         prefHapticFeedback = s.hapticFeedback
         prefGameRumble = s.gameRumble
         prefRumbleIntensityPct = s.rumbleIntensityPct
+        prefGamepadHotkeys = s.gamepadHotkeys
+        prefAudioFocusPause = s.audioFocusPause
+        prefDisplayCutout = s.displayCutout
+        prefMsaaLevel = s.msaaLevel
+        prefHiresTextures = s.hiresTextures
+        prefCacheHiresTextures = s.cacheHiresTextures
+        prefEnableCheats = s.enableCheats
         prefShowTouchZ = s.showTouchZ
         prefShowTouchDpad = s.showTouchDpad
         prefShowTouchCstick = s.showTouchCstick
@@ -1025,7 +1202,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             prefAnisotropyLevel,
             prefWidescreenHack,
             prefVsync,
-            prefPerfLogCsv
+            prefPerfLogCsv,
+            prefMsaaLevel,
+            prefHiresTextures,
+            prefCacheHiresTextures,
+            prefEnableCheats
         )
         if (::inGameTelemetryPill.isInitialized) {
             updateTelemetryPill()
@@ -1072,6 +1253,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 hapticFeedback = prefHapticFeedback,
                 gameRumble = prefGameRumble,
                 rumbleIntensityPct = prefRumbleIntensityPct,
+                gamepadHotkeys = prefGamepadHotkeys,
+                audioFocusPause = prefAudioFocusPause,
+                displayCutout = prefDisplayCutout,
+                msaaLevel = prefMsaaLevel,
+                hiresTextures = prefHiresTextures,
+                cacheHiresTextures = prefCacheHiresTextures,
+                enableCheats = prefEnableCheats,
                 showTouchZ = prefShowTouchZ,
                 showTouchDpad = prefShowTouchDpad,
                 showTouchCstick = prefShowTouchCstick,
@@ -1136,7 +1324,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             0 -> "Auto"
             1 -> "16:9"
             2 -> "4:3"
-            3 -> tr("Esticar", "Stretch")
+            3 -> "20:9"
             else -> "16:9"
         }
         val clock = if (prefCpuClockPct != 100) "  •  CPU ${prefCpuClockPct}%" else ""
@@ -1332,12 +1520,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         videoCoreCard.addView(aspHdr)
         val aspSeg = UiTheme.makeSegmented(
             ctx,
-            listOf("16:9" to 1, "Auto" to 0, "4:3" to 2, tr("Esticar", "Stretch") to 3),
+            listOf("16:9" to 1, tr("20:9 / Cheia", "20:9 / Full") to 3, "Auto" to 0, "4:3" to 2),
             getSelected = { prefAspectMode },
             mono = true
         ) {
             prefAspectMode = it
             saveSettings()
+            applyNativeSettingsNow()
         }
         videoCoreCard.addView(aspSeg)
         panelVideo.addView(videoCoreCard)
@@ -1487,6 +1676,90 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             tr("Sincroniza quadros com a tela (pode aumentar leve atraso).", "Syncs frames with display (may add slight input lag)."),
             prefVsync
         ) { prefVsync = it }
+
+        videoAdvCard.addView(UiTheme.divider(ctx))
+        videoAdvCard.addView(TextView(ctx).apply {
+            text = "Anti-Aliasing (MSAA)"
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+            setPadding(0, UiTheme.dp(ctx, 12f), 0, UiTheme.dp(ctx, 2f))
+        })
+        videoAdvCard.addView(TextView(ctx).apply {
+            text = tr(
+                "Suaviza serrilhados em GPUs mais fortes (pode reduzir FPS em Mali).",
+                "Smooths jagged edges on faster GPUs (may lower FPS on Mali)."
+            )
+            textSize = 11.5f
+            setTextColor(UiTheme.ON_SURFACE_VARIANT)
+            setPadding(0, 0, 0, UiTheme.dp(ctx, 8f))
+        })
+        videoAdvCard.addView(
+            UiTheme.makeSegmented(
+                ctx,
+                listOf(tr("Desligado", "Off") to 0, "2x MSAA" to 1, "4x MSAA" to 2),
+                getSelected = { prefMsaaLevel },
+                mono = true
+            ) {
+                prefMsaaLevel = it
+                saveSettings()
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = UiTheme.dp(ctx, 12f)
+            }
+        )
+
+        addVideoToggle(
+            tr("Texturas HD (Custom Textures)", "HD Texture Packs"),
+            tr("Carrega texturas personalizadas de user/Load/Textures/.", "Loads custom texture packs from user/Load/Textures/."),
+            prefHiresTextures
+        ) { prefHiresTextures = it }
+        addVideoToggle(
+            tr("Pré-carregar texturas HD na RAM", "Prefetch HD textures to RAM"),
+            tr("Evita engasgos ao carregar texturas HD (usa mais memória RAM).", "Avoids stutters with HD textures (uses more RAM)."),
+            prefCacheHiresTextures
+        ) { prefCacheHiresTextures = it }
+        addVideoToggle(
+            tr("Patches / Códigos Gecko (Cheats)", "Gecko Patches / Cheats"),
+            tr("Ativa códigos .ini em user/GameSettings/ (ex.: patches 16:9/20:9 e câmera).", "Enables .ini codes in user/GameSettings/ (e.g., 16:9/20:9 HUD & camera patches)."),
+            prefEnableCheats
+        ) { prefEnableCheats = it }
+
+        videoAdvCard.addView(UiTheme.divider(ctx))
+        val modButtonsRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, UiTheme.dp(ctx, 12f), 0, UiTheme.dp(ctx, 4f))
+        }
+        val importTexBtn = UiTheme.makeActionBtn(
+            ctx,
+            tr("Importar Texturas (.zip)", "Import Textures (.zip)"),
+            fillColor = UiTheme.SURFACE_HIGH,
+            textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT,
+            radiusDp = 8f,
+            padHDp = 12f,
+            padVDp = 9f,
+            textSizeSp = 12f
+        ) { launchImportTextures() }
+        val importPatchBtn = UiTheme.makeActionBtn(
+            ctx,
+            tr("Importar Patch (.ini)", "Import Patch (.ini)"),
+            fillColor = UiTheme.SURFACE_HIGH,
+            textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT,
+            radiusDp = 8f,
+            padHDp = 12f,
+            padVDp = 9f,
+            textSizeSp = 12f
+        ) { launchImportPatch() }
+        modButtonsRow.addView(importTexBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        modButtonsRow.addView(
+            importPatchBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = UiTheme.dp(ctx, 10f)
+            }
+        )
+        videoAdvCard.addView(modButtonsRow)
 
         panelVideo.addView(
             videoAdvCard,
@@ -1771,6 +2044,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 saveSettings()
             }
         )
+        addToggleRow(
+            panelAudio,
+            tr("Pausa inteligente de áudio", "Smart audio pause"),
+            tr("Pausa o jogo automaticamente se o fone Bluetooth desconectar ou outro app usar o áudio.", "Automatically pauses the game when Bluetooth headphones disconnect or audio focus is lost."),
+            prefAudioFocusPause
+        ) {
+            prefAudioFocusPause = it
+            if (!it) audioFocusHelper.release()
+        }
 
         // --- TAB 4: CONTROLES ---
         val panelControls = LinearLayout(ctx).apply {
@@ -1946,6 +2228,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             }
         )
         touchTuneCard.addView(rumbleBarRow)
+        addToggleRow(
+            touchTuneCard,
+            tr("Atalhos no controle físico (Hotkeys)", "Controller hotkeys"),
+            tr(
+                "SELECT+START ou L3+R3: Menu  •  SELECT+R1: Quick Save  •  SELECT+L1: Quick Load  •  SELECT+Y: 2x",
+                "SELECT+START or L3+R3: Menu  •  SELECT+R1: Quick Save  •  SELECT+L1: Quick Load  •  SELECT+Y: 2x"
+            ),
+            prefGamepadHotkeys
+        ) { prefGamepadHotkeys = it }
         panelControls.addView(
             touchTuneCard,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -2124,232 +2415,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     // -------------------------------------------------------------------------
     // 3. MENU RÁPIDO IN-GAME — 2-column Console Overlay
     // -------------------------------------------------------------------------
-    private fun buildInGameMenuOverlay(): FrameLayout {
-        val ctx = this
-        val backdrop = FrameLayout(ctx).apply {
-            setBackgroundColor(UiTheme.BACKDROP)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { closeInGameMenu() }
-        }
-
-        val card = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 14f, 1f)
-            setPadding(UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 18f))
-            isClickable = true
-        }
-
-        // Header
-        val header = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, UiTheme.dp(ctx, 12f))
-        }
-        val title = TextView(ctx).apply {
-            text = tr("Menu rápido", "Quick menu")
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(UiTheme.ON_SURFACE)
-        }
-        inGameMenuStatusText = TextView(ctx).apply {
-            text = tr("● Jogo pausado", "● Game paused")
-            textSize = 12f
-            typeface = Typeface.MONOSPACE
-            setTextColor(UiTheme.SECONDARY)
-            setPadding(UiTheme.dp(ctx, 12f), 0, 0, 0)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        val hdrLeft = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        hdrLeft.addView(title)
-        hdrLeft.addView(inGameMenuStatusText)
-
-        val exitLauncherBtn = UiTheme.makeActionBtn(
-            ctx, tr("Voltar ao Launcher", "Back to Launcher"),
-            fillColor = UiTheme.ERROR_CONTAINER, textColor = UiTheme.ON_ERROR_CONTAINER,
-            strokeColor = 0, radiusDp = 8f, padHDp = 14f, padVDp = 9f, textSizeSp = 12f
-        ) { exitGameToLauncher(openSettings = false) }
-
-        header.addView(hdrLeft, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(exitLauncherBtn)
-        card.addView(header)
-        card.addView(UiTheme.divider(ctx))
-
-        // 2-column body
-        val body = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, UiTheme.dp(ctx, 14f), 0, 0)
-        }
-
-        // Left column: big emerald Continuar + Estados salvos
-        val leftCol = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        val continueCard = UiTheme.makeActionBtn(
-            ctx, tr("▶   Continuar jogo", "▶   Resume game"),
-            fillColor = UiTheme.TERTIARY_CONTAINER, textColor = UiTheme.ON_TERTIARY_CONTAINER,
-            strokeColor = 0, radiusDp = 10f, padHDp = 16f, padVDp = 20f, textSizeSp = 15.5f
-        ) { closeInGameMenu() }
-        leftCol.addView(
-            continueCard,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, UiTheme.dp(ctx, 88f))
-        )
-
-        val statesCaption = TextView(ctx).apply {
-            text = tr("Estados salvos", "Save states")
-            textSize = 11.5f
-            setTextColor(UiTheme.ON_SURFACE_VARIANT)
-            setPadding(0, UiTheme.dp(ctx, 10f), 0, UiTheme.dp(ctx, 6f))
-        }
-        leftCol.addView(statesCaption)
-
-        val stateBtnsRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        val saveBtn = UiTheme.makeActionBtn(
-            ctx, tr("Salvar estado", "Save state"),
-            fillColor = UiTheme.SECONDARY_CONTAINER, textColor = UiTheme.ON_SECONDARY_CONTAINER,
-            strokeColor = 0, radiusDp = 8f, padHDp = 10f, padVDp = 10f, textSizeSp = 12.5f
-        ) { openStateSlotsOverlay(saveMode = true) }
-        val loadBtn = UiTheme.makeActionBtn(
-            ctx, tr("Carregar", "Load"),
-            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
-            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 10f, padVDp = 10f, textSizeSp = 12.5f
-        ) { openStateSlotsOverlay(saveMode = false) }
-        stateBtnsRow.addView(saveBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        stateBtnsRow.addView(
-            loadBtn,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = UiTheme.dp(ctx, 8f)
-            }
-        )
-        leftCol.addView(stateBtnsRow)
-
-        val emuRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        inGameFastForwardBtn = UiTheme.makeActionBtn(
-            ctx, tr("»  Avanço 2x", "»  Fast 2x"),
-            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
-            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 8f, padVDp = 9f, textSizeSp = 12f
-        ) {
-            fastForwardEnabled = !fastForwardEnabled
-            nativeSetEmulationSpeed(if (fastForwardEnabled) 2.0f else 1.0f)
-            refreshInGameMenuState()
-            updateTelemetryPill()
-        }
-        inGameResetBtn = UiTheme.makeActionBtn(
-            ctx, tr("↻ Reiniciar", "↻ Reset"),
-            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
-            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 8f, padVDp = 9f, textSizeSp = 12f
-        ) {
-            if (!pendingResetConfirm) {
-                pendingResetConfirm = true
-                refreshInGameMenuState()
-            } else {
-                pendingResetConfirm = false
-                fastForwardEnabled = false
-                nativeSetEmulationSpeed(1.0f)
-                nativeResetGame()
-                closeInGameMenu()
-            }
-        }
-        emuRow.addView(inGameFastForwardBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        emuRow.addView(
-            inGameResetBtn,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = UiTheme.dp(ctx, 8f)
-            }
-        )
-        leftCol.addView(
-            emuRow,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = UiTheme.dp(ctx, 8f)
-            }
-        )
-
-        // Right column: Ajustes rápidos stacked list
-        val rightCol = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        rightCol.addView(TextView(ctx).apply {
-            text = tr("Ajustes rápidos", "Quick settings")
-            textSize = 11.5f
-            setTextColor(UiTheme.ON_SURFACE_VARIANT)
-            setPadding(0, 0, 0, UiTheme.dp(ctx, 8f))
-        })
-
-        fun makeQuickListItem(initialLabel: String, onClick: () -> Unit): Pair<LinearLayout, TextView> {
-            val row = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = UiTheme.rounded(ctx, UiTheme.SURFACE_CONTAINER, UiTheme.OUTLINE_VARIANT, 10f, 1f)
-                setPadding(UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 14f))
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { onClick() }
-            }
-            val labelTv = TextView(ctx).apply {
-                text = initialLabel
-                textSize = 13.5f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(UiTheme.ON_SURFACE)
-            }
-            val chevron = TextView(ctx).apply {
-                text = "›"
-                textSize = 18f
-                setTextColor(UiTheme.OUTLINE)
-            }
-            row.addView(labelTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(chevron)
-            return row to labelTv
-        }
-
-        val (toggleRow, toggleTv) = makeQuickListItem(tr("Ocultar controles", "Hide controls")) {
-            setTouchOverlayVisible(!touchVisible)
-            refreshInGameMenuState()
-        }
-        inGameMenuToggleTouchLabel = toggleTv
-        val (editRow, _) = makeQuickListItem(tr("Editar botões", "Edit buttons")) {
-            enterControlLayoutEditor(fromGame = true)
-        }
-        val (cfgRow, _) = makeQuickListItem(tr("Configurações", "Settings")) {
-            exitGameToLauncher(openSettings = true)
-        }
-
-        rightCol.addView(toggleRow)
-        rightCol.addView(
-            editRow,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = UiTheme.dp(ctx, 8f)
-            }
-        )
-        rightCol.addView(
-            cfgRow,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = UiTheme.dp(ctx, 8f)
-            }
-        )
-
-        body.addView(leftCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.92f))
-        body.addView(
-            rightCol,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.08f).apply {
-                leftMargin = UiTheme.dp(ctx, 14f)
-            }
-        )
-        card.addView(body)
-
-        backdrop.addView(
-            card,
-            FrameLayout.LayoutParams(UiTheme.dp(ctx, 620f), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
-        )
-        return backdrop
-    }
+    private fun buildInGameMenuOverlay(): FrameLayout = inGameMenuController.build()
 
     // -------------------------------------------------------------------------
     // 4 & 5. SALVAR / CARREGAR ESTADO (3 SLOTS COM MINIATURA)
@@ -2376,40 +2442,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun refreshInGameMenuState() {
-        inGameMenuToggleTouchLabel.text = if (touchVisible) {
-            tr("Ocultar controles", "Hide controls")
-        } else {
-            tr("Mostrar controles", "Show controls")
-        }
-        val gameName = selectedGame?.displayName ?: ""
-        val pausedTxt = tr("● Jogo pausado", "● Game paused")
-        inGameMenuStatusText.text = if (gameName.isNotEmpty()) "$pausedTxt • $gameName" else pausedTxt
-        if (::inGameFastForwardBtn.isInitialized) {
-            inGameFastForwardBtn.text = if (fastForwardEnabled) {
-                tr("»  Avanço 2x: ON", "»  Fast 2x: ON")
-            } else {
-                tr("»  Avanço 2x", "»  Fast 2x")
-            }
-            inGameFastForwardBtn.background = if (fastForwardEnabled) {
-                UiTheme.rounded(this, UiTheme.PRIMARY, 0, 8f, 0f)
-            } else {
-                UiTheme.rounded(this, UiTheme.SURFACE_HIGH, UiTheme.OUTLINE_VARIANT, 8f, 1f)
-            }
-            inGameFastForwardBtn.setTextColor(if (fastForwardEnabled) UiTheme.ON_PRIMARY else UiTheme.ON_SURFACE)
-        }
-        if (::inGameResetBtn.isInitialized) {
-            inGameResetBtn.text = if (pendingResetConfirm) {
-                tr("Confirmar reset?", "Confirm reset?")
-            } else {
-                tr("↻ Reiniciar", "↻ Reset")
-            }
-            inGameResetBtn.background = if (pendingResetConfirm) {
-                UiTheme.rounded(this, UiTheme.ERROR_CONTAINER, UiTheme.ERROR, 8f, 1.2f)
-            } else {
-                UiTheme.rounded(this, UiTheme.SURFACE_HIGH, UiTheme.OUTLINE_VARIANT, 8f, 1f)
-            }
-            inGameResetBtn.setTextColor(if (pendingResetConfirm) UiTheme.ON_ERROR_CONTAINER else UiTheme.ON_SURFACE)
-        }
+        inGameMenuController.refresh(
+            touchVisible = touchVisible,
+            gameName = selectedGame?.displayName ?: "",
+            fastForwardEnabled = fastForwardEnabled,
+            pendingResetConfirm = pendingResetConfirm
+        )
     }
 
     private fun openInGameMenu() {
@@ -2419,6 +2457,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             if (bmp != null) pendingStateThumbnail = bmp
         }
         nativeSetPaused(true)
+        audioFocusHelper.release()
         refreshInGameMenuState()
         stateSlotsOverlay.visibility = View.GONE
         inGameMenuOverlay.visibility = View.VISIBLE
@@ -2432,6 +2471,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         hideSystemUI()
         if (gameStarted && !isStopping) {
             nativeSetPaused(false)
+            audioFocusHelper.acquire(prefAudioFocusPause)
         }
     }
 
@@ -2444,7 +2484,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         isStopping = true
         telemetryHandler.removeCallbacks(telemetryRunnable)
         telemetryHandler.removeCallbacks(rumbleRunnable)
+        telemetryHandler.removeCallbacks(hideHudToastRunnable)
+        inGameHudToast.visibility = View.GONE
         rumbleController.stop()
+        audioFocusHelper.release()
+        hotkeyHandler.reset()
         stopAdpfSession()
         stateSlotsOverlay.visibility = View.GONE
         inGameMenuOverlay.visibility = View.GONE
@@ -2746,11 +2790,66 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         startActivityForResult(intent, REQ_EXPORT_DIAG_CSV)
     }
 
+    private fun launchImportTextures() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        startActivityForResult(intent, REQ_IMPORT_TEXTURES)
+    }
+
+    private fun launchImportPatch() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        startActivityForResult(intent, REQ_IMPORT_PATCH)
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
+
+        if (requestCode == REQ_IMPORT_TEXTURES) {
+            val extDir = getExternalFilesDir(null) ?: filesDir
+            val userDir = File(extDir, "user")
+            gamePathText.text = tr("Importando pacote de texturas (.zip)...", "Importing texture pack (.zip)...")
+            thread(name = "ImportTexturesThread") {
+                val res = ModImportHelper.importTexturePackZip(this, uri, userDir)
+                runOnUiThread {
+                    if (res.ok) {
+                        prefHiresTextures = true
+                        saveSettings()
+                        applyNativeSettingsNow()
+                        gamePathText.text = tr("Texturas HD importadas: ${res.message}", "HD textures imported: ${res.message}")
+                    } else {
+                        showNativeError(res.message)
+                    }
+                }
+            }
+            return
+        }
+
+        if (requestCode == REQ_IMPORT_PATCH) {
+            val extDir = getExternalFilesDir(null) ?: filesDir
+            val userDir = File(extDir, "user")
+            thread(name = "ImportPatchThread") {
+                val res = ModImportHelper.importPatchIni(this, uri, userDir)
+                runOnUiThread {
+                    if (res.ok) {
+                        prefEnableCheats = true
+                        saveSettings()
+                        applyNativeSettingsNow()
+                        gamePathText.text = tr("Patch importado: ${res.message}", "Patch imported: ${res.message}")
+                    } else {
+                        showNativeError(res.message)
+                    }
+                }
+            }
+            return
+        }
 
         if (requestCode == REQ_EXPORT_DIAG_CSV) {
             val extDir = getExternalFilesDir(null) ?: filesDir
@@ -3012,6 +3111,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         rumbleController.stop()
         telemetryHandler.post(telemetryRunnable)
         telemetryHandler.postDelayed(rumbleRunnable, 100L)
+        audioFocusHelper.acquire(prefAudioFocusPause)
         Log.i(TAG, "Starting game from launcher: ${game.pathOrUri}")
         nativeStartGame(game.pathOrUri)
     }
@@ -3233,130 +3333,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     // -------------------------------------------------------------------------
     // 7. EDITOR VISUAL DE CONTROLES NA TELA
     // -------------------------------------------------------------------------
-    private fun buildEditorControlsOverlay(): FrameLayout {
-        val ctx = this
-        val overlay = FrameLayout(ctx)
-
-        // Top-left pill: ● Botão A 100%  [-] [+] [⊞]
-        val leftPill = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 10f, 1f)
-            setPadding(UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 6f), UiTheme.dp(ctx, 8f), UiTheme.dp(ctx, 6f))
-            isClickable = true
-        }
-        val dot = TextView(ctx).apply {
-            text = "● "
-            textSize = 11f
-            setTextColor(UiTheme.PRIMARY)
-        }
-        editorCtrlNameText = TextView(ctx).apply {
-            text = ControlLayoutManager.controlLabel(ControlLayoutManager.CTRL_STICK)
-            textSize = 12.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(UiTheme.ON_SURFACE)
-        }
-        editorScaleText = TextView(ctx).apply {
-            text = "100%"
-            textSize = 12.5f
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            setTextColor(UiTheme.SECONDARY)
-            setPadding(UiTheme.dp(ctx, 8f), 0, UiTheme.dp(ctx, 10f), 0)
-        }
-        val minusBtn = UiTheme.makeActionBtn(
-            ctx, "−", fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
-            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 0f, padVDp = 0f, textSizeSp = 16f
-        ) { adjustSelectedScale(-0.1f) }.apply {
-            layoutParams = LinearLayout.LayoutParams(UiTheme.dp(ctx, 36f), UiTheme.dp(ctx, 34f))
-        }
-        val plusBtn = UiTheme.makeActionBtn(
-            ctx, "+", fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
-            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 0f, padVDp = 0f, textSizeSp = 16f
-        ) { adjustSelectedScale(0.1f) }.apply {
-            layoutParams = LinearLayout.LayoutParams(UiTheme.dp(ctx, 36f), UiTheme.dp(ctx, 34f)).apply {
-                leftMargin = UiTheme.dp(ctx, 6f)
-            }
-        }
-        editorSnapBtn = UiTheme.makeActionBtn(
-            ctx, "⊞", fillColor = UiTheme.SECONDARY_CONTAINER, textColor = UiTheme.ON_SECONDARY_CONTAINER,
-            strokeColor = 0, radiusDp = 8f, padHDp = 0f, padVDp = 0f, textSizeSp = 15f
-        ) {
-            editorSnapToGrid = !editorSnapToGrid
-            editorGridView.showGrid = editorSnapToGrid
-            editorGridView.invalidate()
-            editorSnapBtn.background = if (editorSnapToGrid) {
-                UiTheme.rounded(ctx, UiTheme.SECONDARY_CONTAINER, 0, 8f, 0f)
-            } else {
-                UiTheme.rounded(ctx, UiTheme.SURFACE_HIGH, UiTheme.OUTLINE_VARIANT, 8f, 1f)
-            }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(UiTheme.dp(ctx, 36f), UiTheme.dp(ctx, 34f)).apply {
-                leftMargin = UiTheme.dp(ctx, 6f)
-            }
-        }
-
-        leftPill.addView(dot)
-        leftPill.addView(editorCtrlNameText)
-        leftPill.addView(editorScaleText)
-        leftPill.addView(minusBtn)
-        leftPill.addView(plusBtn)
-        leftPill.addView(editorSnapBtn)
-
-        overlay.addView(
-            leftPill,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.START
-            ).apply {
-                setMargins(UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 12f), 0, 0)
-            }
-        )
-
-        // Top-right pills: Restaurar + ✓ Salvar layout
-        val rightPills = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
-        }
-        val resetBtn = UiTheme.makeActionBtn(
-            ctx, tr("Restaurar", "Reset"),
-            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
-            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 14f, padVDp = 9f, textSizeSp = 12.5f
-        ) { resetControlLayout() }
-        val saveBtn = UiTheme.makeActionBtn(
-            ctx, tr("✓  Salvar layout", "✓  Save layout"),
-            fillColor = UiTheme.PRIMARY, textColor = UiTheme.ON_PRIMARY,
-            strokeColor = 0, radiusDp = 8f, padHDp = 16f, padVDp = 9f, textSizeSp = 12.5f
-        ) { exitControlLayoutEditor(save = true) }
-
-        rightPills.addView(resetBtn)
-        rightPills.addView(
-            saveBtn,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                leftMargin = UiTheme.dp(ctx, 8f)
-            }
-        )
-        overlay.addView(
-            rightPills,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END
-            ).apply {
-                setMargins(0, UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 16f), 0)
-            }
-        )
-
-        return overlay
-    }
+    private fun buildEditorControlsOverlay(): FrameLayout = editorControlsController.build()
 
     private fun updateEditorStatus() {
         val view = touchControlViews[selectedControlId] ?: return
         val label = ControlLayoutManager.controlLabel(selectedControlId)
         val pct = round(view.scaleX * 100f).toInt()
-        editorCtrlNameText.text = label
-        editorScaleText.text = "$pct%"
+        editorControlsController.updateStatus(label, pct)
         for ((id, v) in touchControlViews) {
             v.alpha = if (id == selectedControlId) 1.0f else 0.52f
             v.invalidate()
@@ -3465,7 +3448,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             inGameSettingsBtn.visibility = View.VISIBLE
             updateTelemetryPill()
             inGameMenuOverlay.visibility = View.VISIBLE
-            if (save) inGameMenuStatusText.text = tr("● Layout dos controles salvo", "● Control layout saved")
+            if (save) inGameMenuController.setStatusText(tr("● Layout dos controles salvo", "● Control layout saved"))
         } else {
             touchOverlay.visibility = View.GONE
             launcherScreen.visibility = View.VISIBLE
@@ -3536,6 +3519,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         if (gameStarted && !isEditingControls && isGamepadEvent(event.device)) {
             rumbleController.setActiveGamepad(event.deviceId)
+            val (hotkeyAction, consumeHotkey) = hotkeyHandler.onKeyEvent(prefGamepadHotkeys, event)
+            if (hotkeyAction != null) {
+                handleGamepadHotkeyAction(hotkeyAction)
+                return true
+            }
+            if (consumeHotkey) {
+                return true
+            }
+            if ((inGameMenuOverlay.visibility == View.VISIBLE || stateSlotsOverlay.visibility == View.VISIBLE) &&
+                event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+                event.keyCode == KeyEvent.KEYCODE_BUTTON_B
+            ) {
+                handleBackAction()
+                return true
+            }
             val btn = mapKeyCodeToButton(event.keyCode)
             if (btn != null) {
                 if (event.action == KeyEvent.ACTION_DOWN && touchVisible) {
@@ -3650,6 +3648,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onPause() {
         rumbleController.stop()
+        audioFocusHelper.release()
+        hotkeyHandler.reset()
         if (gameStarted) nativeSetPaused(true)
         super.onPause()
     }
@@ -3663,6 +3663,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             !isEditingControls
         ) {
             nativeSetPaused(false)
+            audioFocusHelper.acquire(prefAudioFocusPause)
         }
     }
 
@@ -3674,7 +3675,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         telemetryHandler.removeCallbacks(telemetryRunnable)
         telemetryHandler.removeCallbacks(rumbleRunnable)
+        telemetryHandler.removeCallbacks(hideHudToastRunnable)
         rumbleController.stop()
+        audioFocusHelper.release()
+        hotkeyHandler.reset()
         stopAdpfSession()
         nativeRequestStop()
         super.onDestroy()

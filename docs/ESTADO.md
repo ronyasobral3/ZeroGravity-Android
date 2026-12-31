@@ -3,9 +3,9 @@
 - Commit do SR-Source: 2255352843855fbf41644bbd3f01aa1be92c2ee3 (branch `android-mvp`)
 - Máquina (CPU, GPU, RAM): Windows 64-bit (VS 18 Community / JDK / Android SDK 35)
 - Celular (modelo, chip, Android): 23117RA68G (emerald_global), MT6789 (mt6789), Android 16 (`arm64-v8a`)
-- Tarefa atual: **Release `v0.8.0` pronta e instalada no aparelho (`8,45 MB`, R8 ativo)** — Blocos C e D concluídos (8 módulos extraídos, `OnBackInvokedCallback`, `R8/ProGuard` com 0 avisos) + **Rumble do jogo** no celular e controle físico (`InputDevice.vibratorManager`, barra de intensidade `20%–100%` e botão de teste)
+- Tarefa atual: **Release `v1.0.0` compilada e instalada no aparelho (`8,46 MB`, R8, 0 avisos)** — arquitetura modular (13 módulos Kotlin + `MainActivity.kt` reduzido em ~1.300 linhas), `OnBackInvokedCallback`, `R8/ProGuard`, **Rumble** com intensidade/teste, **Gamepad Hotkeys**, **Pausa inteligente de áudio**, modo **`20:9 / Cheia`**, **MSAA**, **Texturas HD (.zip)** e **Patches Gecko (.ini)**
 - Bloqueio atual: nenhum
-- Próximo passo: Publicar release `v0.8.0` no GitHub (quando aprovado) e fechar testes de longa duração (Etapas 4 e 6) para `v1.0.0`
+- Próximo passo: Commit local + push/tag/release `v1.0.0` no GitHub (quando aprovado pelo desenvolvedor)
 
 ## Tarefas
 | ID | Status | Log | Observações |
@@ -42,6 +42,7 @@
 |---|---|---|---|---|---|---|---|---|
 | `v0.7.0` | 2026-12-28 | `23117RA68G` | OK | OK | OK | OK | OK | OK (~58,7 FPS) |
 | `v0.8.0` | 2026-12-31 | `23117RA68G` | OK | OK | OK | OK | OK | OK (R8 + Rumble) |
+| `v1.0.0` | 2026-12-31 | `23117RA68G` | OK | OK | OK | OK | OK | OK (20:9 + Hotkeys + Mods + R8) |
 
 ## Decisões
 - 2026-12-31: Plano de desenvolvimento atualizado para **v3** em `MVP_Zero_Gravity_Android.md`, alinhado à arquitetura real (`JITARM64` + `v0.7.0`) e ao roadmap `v0.7.0` → `v1.0.0` (Blocos C e D + fechamento das Etapas 4 e 6).

@@ -30,6 +30,7 @@
 #include "Common/WindowSystemInfo.h"
 #include "Core/Boot/Boot.h"
 #include "Core/Boot/BootManager.h"
+#include "Core/Config/CheatSettings.h"
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/SYSCONFSettings.h"
@@ -851,7 +852,11 @@ Java_com_zerogravity_android_MainActivity_nativeApplySettings(JNIEnv* env, jobje
                                                               jint anisotropy_level,
                                                               jboolean widescreen_hack,
                                                               jboolean vsync,
-                                                              jboolean perf_log_csv)
+                                                              jboolean perf_log_csv,
+                                                              jint msaa_level,
+                                                              jboolean hires_textures,
+                                                              jboolean cache_hires_textures,
+                                                              jboolean enable_cheats)
 {
   const std::string requested_gfx = JStringToStd(env, j_gfx_backend);
   if (requested_gfx == "Vulkan" || requested_gfx == "OGL")
@@ -866,6 +871,7 @@ Java_com_zerogravity_android_MainActivity_nativeApplySettings(JNIEnv* env, jobje
   const int clamped_gfx_prof = std::clamp(static_cast<int>(graphics_profile), 0, 2);
   const int clamped_shader = std::clamp(static_cast<int>(shader_mode), 0, 2);
   const int clamped_aniso = std::clamp(static_cast<int>(anisotropy_level), 0, 4);
+  const u32 msaa_samples = (msaa_level == 2) ? 4u : ((msaa_level == 1) ? 2u : 1u);
 
   g_perf_log_csv_enabled.store(static_cast<bool>(perf_log_csv), std::memory_order_relaxed);
 
@@ -928,6 +934,10 @@ Java_com_zerogravity_android_MainActivity_nativeApplySettings(JNIEnv* env, jobje
   Config::SetBaseOrCurrent(Config::GFX_SHADER_COMPILATION_MODE, sc_mode);
   Config::SetBaseOrCurrent(Config::GFX_ENHANCE_MAX_ANISOTROPY,
                            static_cast<AnisotropicFilteringMode>(clamped_aniso));
+  Config::SetBaseOrCurrent(Config::GFX_MSAA, msaa_samples);
+  Config::SetBaseOrCurrent(Config::GFX_HIRES_TEXTURES, static_cast<bool>(hires_textures));
+  Config::SetBaseOrCurrent(Config::GFX_CACHE_HIRES_TEXTURES, static_cast<bool>(cache_hires_textures));
+  Config::SetBaseOrCurrent(Config::MAIN_ENABLE_CHEATS, static_cast<bool>(enable_cheats));
   Config::SetBaseOrCurrent(Config::MAIN_OVERCLOCK_ENABLE, clamped_clock != 100);
   Config::SetBaseOrCurrent(Config::MAIN_OVERCLOCK, static_cast<float>(clamped_clock) / 100.0f);
   Config::SetBaseOrCurrent(Config::GFX_HACK_VI_SKIP, static_cast<bool>(vbi_skip));
@@ -950,10 +960,11 @@ Java_com_zerogravity_android_MainActivity_nativeApplySettings(JNIEnv* env, jobje
   ApplyControllerProfile(static_cast<int>(controller_profile));
 
   LOGI("nativeApplySettings: gfx=%s scale=%dx aspect=%d ws_hack=%d vsync=%d gfx_prof=%d "
-       "shader=%d aniso=%d cpu_clock=%d%% vbi=%d gpu_tex=%d ctrl=%d stretch=%d vol=%d%% lat=%dms csv=%d",
+       "shader=%d aniso=%d msaa=%ux hires=%d cache_hires=%d cheats=%d cpu_clock=%d%% vbi=%d gpu_tex=%d ctrl=%d stretch=%d vol=%d%% lat=%dms csv=%d",
        g_gfx_backend.c_str(), clamped_scale, static_cast<int>(aspect),
        widescreen_hack ? 1 : 0, vsync ? 1 : 0, clamped_gfx_prof,
-       clamped_shader, clamped_aniso, clamped_clock,
+       clamped_shader, clamped_aniso, msaa_samples,
+       hires_textures ? 1 : 0, cache_hires_textures ? 1 : 0, enable_cheats ? 1 : 0, clamped_clock,
        vbi_skip ? 1 : 0, gpu_tex_decode ? 1 : 0, static_cast<int>(controller_profile),
        audio_stretch ? 1 : 0, clamped_vol, clamped_lat, perf_log_csv ? 1 : 0);
 }
