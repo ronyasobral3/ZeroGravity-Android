@@ -1,11 +1,11 @@
 # Estado do projeto
-- Atualizado em: 2026-12-28
+- Atualizado em: 2026-12-31
 - Commit do SR-Source: 2255352843855fbf41644bbd3f01aa1be92c2ee3 (branch `android-mvp`)
-- Máquina (CPU, GPU, RAM): a preencher
+- Máquina (CPU, GPU, RAM): Windows 64-bit (VS 18 Community / JDK / Android SDK 35)
 - Celular (modelo, chip, Android): 23117RA68G (emerald_global), MT6789 (mt6789), Android 16 (`arm64-v8a`)
-- Tarefa atual: **Release `v0.7.0` publicada no GitHub** — UI **Electric Indigo & Carbon** bilíngue (**PT-BR / EN**), 3 slots visuais de Save State (`PixelCopy`) + Auto-Save síncrono, perfis de controle (padrão **GameCube puro**), aba **Áudio** (*Audio Stretching*, volume, latência), perfis de precisão gráfica/shaders/anisotrópico, Fast-Forward `2x`, Reset, pílula de telemetria nativa, `Host_Error()` via JNI, leitura direta SAF Zero-Cópia (`ContentBridge`) e blindagem de estabilidade (Bloco A)
+- Tarefa atual: **Release `v0.8.0` pronta e instalada no aparelho (`8,45 MB`, R8 ativo)** — Blocos C e D concluídos (8 módulos extraídos, `OnBackInvokedCallback`, `R8/ProGuard` com 0 avisos) + **Rumble do jogo** no celular e controle físico (`InputDevice.vibratorManager`, barra de intensidade `20%–100%` e botão de teste)
 - Bloqueio atual: nenhum
-- Próximo passo: Refatoração modular do `MainActivity.kt` (Bloco C) + `OnBackInvokedCallback` e `R8/ProGuard` (Bloco D)
+- Próximo passo: Publicar release `v0.8.0` no GitHub (quando aprovado) e fechar testes de longa duração (Etapas 4 e 6) para `v1.0.0`
 
 ## Tarefas
 | ID | Status | Log | Observações |
@@ -37,7 +37,14 @@
 | 2026-12-28 | Android v0.3.0 (baseline CSV) | JITARM64 + Vulkan 1x (`CPU 100%`, sem VBI Skip/ADPF, 161 s) | Corrida (`18,6%` com `speed < 95%`, `max_speed` 106,5%, 37,0 °C) | 58,5 | 38,5 |
 | 2026-12-28 | Android v0.4.0 (A/B CSV) | JITARM64 + Vulkan 1x (`CPU 100%`, `VBI Skip` + `ADPF` + otim., 248 s) | Corrida (`0,0%` com `speed < 95%`, `speed` 98–100%, `VPS` 59,9, `max_speed` 114,7%, 35,3–37,1 °C; queda isolada a 36,9 FPS durante notificação heads-up) | 58,7 | 36,9 |
 
+## Regressão por Release (`R1`–`R6`)
+| Release / Build | Data | Aparelho | R1 (Menu/SAF) | R2 (Corrida) | R3 (GC/GD) | R4 (Áudio) | R5 (Save) | R6 (FPS) |
+|---|---|---|---|---|---|---|---|---|
+| `v0.7.0` | 2026-12-28 | `23117RA68G` | OK | OK | OK | OK | OK | OK (~58,7 FPS) |
+| `v0.8.0` | 2026-12-31 | `23117RA68G` | OK | OK | OK | OK | OK | OK (R8 + Rumble) |
+
 ## Decisões
+- 2026-12-31: Plano de desenvolvimento atualizado para **v3** em `MVP_Zero_Gravity_Android.md`, alinhado à arquitetura real (`JITARM64` + `v0.7.0`) e ao roadmap `v0.7.0` → `v1.0.0` (Blocos C e D + fechamento das Etapas 4 e 6).
 - 2026-12-27: Estrutura do projeto criada dentro de `d:\GitHub\OUTROS\PORT\` (`ZG=/d/GitHub/OUTROS/PORT`) em vez de `C:\dev\zg\`.
 - 2026-12-27: Disco próprio do usuário armazenado localmente em pasta ignorada pelo Git (`meu disco do jogo/`).
 - 2026-12-27: Removidas menções a marcas, nomes de código e siglas do jogo original nos arquivos versionados.

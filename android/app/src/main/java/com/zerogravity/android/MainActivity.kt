@@ -35,12 +35,15 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import java.io.File
 import java.io.FileOutputStream
@@ -61,39 +64,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         private const val REQ_IMPORT_SAVES = 1003
         private const val REQ_EXPORT_DIAG_CSV = 1004
         private const val AUTO_SAVE_SLOT = 8
-        private const val PREFS_NAME = "zg_prefs"
-        private const val KEY_GAME_PATH = "selected_game_path"
-        private const val KEY_GAME_URI = "selected_game_uri"
-        private const val KEY_GAME_SOURCE_LABEL = "selected_game_source_label"
-        private const val KEY_GAME_SIZE = "selected_game_size"
-
-        private const val KEY_GFX_BACKEND = "pref_gfx_backend"
-        private const val KEY_EFB_SCALE = "pref_efb_scale"
-        private const val KEY_ASPECT_MODE = "pref_aspect_mode"
-        private const val KEY_SHOW_FPS = "pref_show_fps"
-        private const val KEY_OVERLAY_OPACITY = "pref_overlay_opacity"
-        private const val KEY_CPU_CLOCK_PCT = "pref_cpu_clock_pct"
-        private const val KEY_VBI_SKIP = "pref_vbi_skip"
-        private const val KEY_GPU_TEX_DECODE = "pref_gpu_tex_decode"
-        private const val KEY_ADPF_ENABLED = "pref_adpf_enabled"
-        private const val KEY_CONTROLLER_PROFILE = "pref_controller_profile"
-        private const val KEY_AUDIO_STRETCH = "pref_audio_stretch"
-        private const val KEY_AUDIO_VOLUME = "pref_audio_volume"
-        private const val KEY_AUDIO_LATENCY_MS = "pref_audio_latency_ms"
-        private const val KEY_STICK_DEADZONE_PCT = "pref_stick_deadzone_pct"
-        private const val KEY_HAPTIC_FEEDBACK = "pref_haptic_feedback"
-        private const val KEY_SHOW_TOUCH_Z = "pref_show_touch_z"
-        private const val KEY_SHOW_TOUCH_DPAD = "pref_show_touch_dpad"
-        private const val KEY_SHOW_TOUCH_CSTICK = "pref_show_touch_cstick"
-        private const val KEY_GRAPHICS_PROFILE = "pref_graphics_profile"
-        private const val KEY_SHADER_MODE = "pref_shader_mode"
-        private const val KEY_ANISOTROPY_LEVEL = "pref_anisotropy_level"
-        private const val KEY_WIDESCREEN_HACK = "pref_widescreen_hack"
-        private const val KEY_VSYNC = "pref_vsync"
-        private const val KEY_TELEMETRY_MODE = "pref_telemetry_mode"
-        private const val KEY_PERF_LOG_CSV = "pref_perf_log_csv"
-        private const val KEY_AUTO_SAVE_EXIT = "pref_auto_save_exit"
-        private const val KEY_LANG_EN = "pref_lang_en"
+        private const val PREFS_NAME = AppPreferences.PREFS_NAME
+        private const val KEY_GAME_PATH = AppPreferences.KEY_GAME_PATH
+        private const val KEY_GAME_URI = AppPreferences.KEY_GAME_URI
+        private const val KEY_GAME_SOURCE_LABEL = AppPreferences.KEY_GAME_SOURCE_LABEL
+        private const val KEY_GAME_SIZE = AppPreferences.KEY_GAME_SIZE
 
         private const val BTN_A = 0
         private const val BTN_B = 1
@@ -113,32 +88,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    private data class StateSlotCardViews(
-        val slot: Int,
-        val container: LinearLayout,
-        val thumbBox: FrameLayout,
-        val thumbImage: ImageView,
-        val emptyLabel: TextView,
-        val titleLabel: TextView,
-        val badgeLabel: TextView,
-        val timeLabel: TextView,
-        val hintLabel: TextView
-    )
-
-    private data class SelectedGame(
-        val pathOrUri: String,
-        val displayName: String,
-        val sizeBytes: Long
-    ) {
-        val isContentUri: Boolean get() = pathOrUri.startsWith("content://")
-    }
-
-    private data class RemapCardViews(
-        val container: LinearLayout,
-        val nameLabel: TextView,
-        val keyLabel: TextView
-    )
-
     private lateinit var rootLayout: FrameLayout
     private lateinit var surfaceView: SurfaceView
     private lateinit var editorGridView: EditorGridView
@@ -157,13 +106,25 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var inGameFastForwardBtn: TextView
     private lateinit var inGameResetBtn: TextView
     private lateinit var stateSlotsOverlay: FrameLayout
-    private lateinit var stateSlotsTitleText: TextView
-    private lateinit var stateSlotsAutoLoadBtn: TextView
-    private lateinit var stateSlotsBannerBox: LinearLayout
-    private lateinit var stateSlotsStatusText: TextView
-    private val stateSlotCards = mutableListOf<StateSlotCardViews>()
-    private var stateSlotsSaveMode = true
-    private var pendingOverwriteSlot = -1
+    private val stateSlotsController by lazy {
+        StateSlotsOverlay(
+            context = this,
+            autoSaveSlot = AUTO_SAVE_SLOT,
+            hasSaveState = { slot -> nativeHasSaveState(slot) },
+            saveState = { slot -> nativeSaveState(slot) },
+            loadState = { slot -> nativeLoadState(slot) },
+            getThumbFile = { slot -> getStateThumbFile(slot) },
+            getPendingThumbnail = { pendingStateThumbnail },
+            setPendingThumbnail = { bmp -> pendingStateThumbnail = bmp },
+            captureThumbnail = { cb -> captureGameThumbnail(cb) },
+            saveThumbnailToDisk = { slot, bmp -> saveThumbnailToDisk(slot, bmp) },
+            onBackToMenu = {
+                refreshInGameMenuState()
+                inGameMenuOverlay.visibility = View.VISIBLE
+            },
+            onResumeGame = { closeInGameMenu() }
+        )
+    }
     private var pendingResetConfirm = false
     private var fastForwardEnabled = false
     private var lastBattTempC = 0.0
@@ -185,9 +146,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var settingsOverlay: FrameLayout
     private lateinit var settingsSummaryBadge: TextView
     private lateinit var gamepadRemapOverlay: FrameLayout
-    private lateinit var remapBannerBox: LinearLayout
-    private lateinit var remapStatusText: TextView
-    private val remapCards = linkedMapOf<Int, RemapCardViews>()
+    private val gamepadRemapController by lazy {
+        GamepadRemapOverlay(
+            context = this,
+            getBindings = { gamepadBindings },
+            onResetDefaults = { ControlLayoutManager.resetGamepadBindings(getSharedPreferences(PREFS_NAME, MODE_PRIVATE)) },
+            onReloadBindings = { reloadGamepadBindings() }
+        )
+    }
     private val touchControlViews = linkedMapOf<String, View>()
 
     private var surfaceReady = false
@@ -203,7 +169,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var dragStartRawY = 0f
     private var dragStartTx = 0f
     private var dragStartTy = 0f
-    private var listeningRemapBtnId: Int? = null
     private val gamepadBindings = mutableMapOf<Int, Int>()
     private val gamepadKeyToButton = mutableMapOf<Int, Int>()
     private var selectedGame: SelectedGame? = null
@@ -225,6 +190,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var prefAudioLatencyMs = 60
     private var prefStickDeadzonePct = 12
     private var prefHapticFeedback = true
+    private var prefGameRumble = true
+    private var prefRumbleIntensityPct = 80
     private var prefShowTouchZ = false
     private var prefShowTouchDpad = false
     private var prefShowTouchCstick = false
@@ -243,7 +210,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var touchMainY = 0f
     private var touchCX = 0f
     private var touchCY = 0f
-    private var adpfSession: PerformanceHintManager.Session? = null
+    private val telemetryHelper by lazy { DeviceTelemetryHelper(this, TAG) }
+    private val rumbleController by lazy { RumbleController(this) }
+    private var backInvokedCallback: OnBackInvokedCallback? = null
 
     private external fun nativeInit(
         userDir: String,
@@ -276,6 +245,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeConsumeLastError(): String?
     private external fun nativeRequestStop()
     private external fun nativeGetEmulationThreadIds(): IntArray
+    private external fun nativeGetRumbleStrength(): Float
     private external fun nativeGetLatestFps(): Double
     private external fun nativeSetSurface(surface: Surface?, width: Int, height: Int)
     private external fun nativeStartGame(gamePath: String)
@@ -292,6 +262,23 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeUpdateDeviceTelemetry(battTempDeciC: Int, battPct: Int, thermalStatus: Int)
 
     private val telemetryHandler = Handler(Looper.getMainLooper())
+    private val rumbleRunnable = object : Runnable {
+        override fun run() {
+            if (gameStarted && !isStopping &&
+                inGameMenuOverlay.visibility != View.VISIBLE &&
+                stateSlotsOverlay.visibility != View.VISIBLE &&
+                !isEditingControls
+            ) {
+                rumbleController.update(prefGameRumble, nativeGetRumbleStrength(), prefRumbleIntensityPct)
+                telemetryHandler.postDelayed(this, 40L)
+            } else {
+                rumbleController.stop()
+                if (gameStarted && !isStopping) {
+                    telemetryHandler.postDelayed(this, 120L)
+                }
+            }
+        }
+    }
     private val telemetryRunnable = object : Runnable {
         override fun run() {
             pushDeviceTelemetry()
@@ -312,6 +299,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun recoverFromUnexpectedCoreStop() {
         Log.w(TAG, "Core stopped unexpectedly; recovering to Launcher")
         telemetryHandler.removeCallbacks(telemetryRunnable)
+        telemetryHandler.removeCallbacks(rumbleRunnable)
+        rumbleController.stop()
         stopAdpfSession()
         fastForwardEnabled = false
         gameStarted = false
@@ -377,65 +366,25 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun startAdpfIfSupported() {
-        if (!prefAdpfEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        if (adpfSession != null) return
-        try {
-            val tids = nativeGetEmulationThreadIds()
-            if (tids.isEmpty()) return
-            val mgr = getSystemService(PerformanceHintManager::class.java) ?: return
-            val session = mgr.createHintSession(tids, 16_666_667L)
-            if (session != null) {
-                adpfSession = session
-                Log.i(TAG, "ADPF PerformanceHintSession active for tids=${tids.joinToString(",")}")
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "ADPF init skipped: ${e.message}")
-        }
+        telemetryHelper.startAdpfIfSupported(prefAdpfEnabled) { nativeGetEmulationThreadIds() }
     }
 
     private fun updateAdpfHint() {
-        if (!prefAdpfEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        if (adpfSession == null) startAdpfIfSupported()
-        val session = adpfSession ?: return
-        try {
-            val fps = nativeGetLatestFps()
-            val actualNs = if (fps in 5.0..59.0) {
-                (1_000_000_000.0 / fps).toLong().coerceIn(16_666_667L, 50_000_000L)
-            } else {
-                16_666_667L
-            }
-            session.reportActualWorkDuration(actualNs)
-        } catch (_: Exception) {
-        }
+        telemetryHelper.updateAdpfHint(
+            prefAdpfEnabled,
+            { nativeGetEmulationThreadIds() },
+            { nativeGetLatestFps() }
+        )
     }
 
     private fun stopAdpfSession() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                adpfSession?.close()
-            } catch (_: Exception) {
-            }
-        }
-        adpfSession = null
+        telemetryHelper.stopAdpfSession()
     }
 
     private fun pushDeviceTelemetry() {
-        try {
-            val battIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            val tempDeciC = battIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
-            lastBattTempC = tempDeciC / 10.0
-            val level = battIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-            val scale = battIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-            val pct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
-            val pm = getSystemService(POWER_SERVICE) as? PowerManager
-            val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pm != null) {
-                pm.currentThermalStatus
-            } else {
-                -1
-            }
-            nativeUpdateDeviceTelemetry(tempDeciC, pct, thermal)
-        } catch (_: Exception) {
-        }
+        val snap = telemetryHelper.readTelemetry() ?: return
+        lastBattTempC = snap.tempC
+        nativeUpdateDeviceTelemetry(snap.tempDeciC, snap.batteryPct, snap.thermalStatus)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -640,6 +589,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         selectedGame = findSavedGame(gameDir)
         refreshSelectedGameAvailability()
         updateLauncherUI()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val cb = OnBackInvokedCallback {
+                if (!handleBackAction()) {
+                    finish()
+                }
+            }
+            backInvokedCallback = cb
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                cb
+            )
+        }
 
         if (intent?.getBooleanExtra("auto_start", false) == true && selectedGame != null) {
             surfaceView.post { tryStartGame() }
@@ -969,35 +931,36 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun loadSettings() {
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        prefGfxBackend = prefs.getString(KEY_GFX_BACKEND, "Vulkan") ?: "Vulkan"
-        if (prefGfxBackend != "Vulkan" && prefGfxBackend != "OGL") prefGfxBackend = "Vulkan"
-        prefEfbScale = prefs.getInt(KEY_EFB_SCALE, 1).coerceIn(1, 3)
-        prefAspectMode = prefs.getInt(KEY_ASPECT_MODE, 1).coerceIn(0, 3)
-        prefShowFps = prefs.getBoolean(KEY_SHOW_FPS, true)
-        prefOverlayOpacity = prefs.getInt(KEY_OVERLAY_OPACITY, 85).coerceIn(35, 100)
-        prefCpuClockPct = prefs.getInt(KEY_CPU_CLOCK_PCT, 100).coerceIn(60, 100)
-        prefVbiSkip = prefs.getBoolean(KEY_VBI_SKIP, true)
-        prefGpuTexDecode = prefs.getBoolean(KEY_GPU_TEX_DECODE, false)
-        prefAdpfEnabled = prefs.getBoolean(KEY_ADPF_ENABLED, true)
-        prefControllerProfile = prefs.getInt(KEY_CONTROLLER_PROFILE, 0).coerceIn(0, 2)
-        prefAudioStretch = prefs.getBoolean(KEY_AUDIO_STRETCH, true)
-        prefAudioVolume = prefs.getInt(KEY_AUDIO_VOLUME, 100).coerceIn(0, 100)
-        prefAudioLatencyMs = prefs.getInt(KEY_AUDIO_LATENCY_MS, 60).coerceIn(20, 120)
-        prefStickDeadzonePct = prefs.getInt(KEY_STICK_DEADZONE_PCT, 12).coerceIn(5, 30)
-        prefHapticFeedback = prefs.getBoolean(KEY_HAPTIC_FEEDBACK, true)
-        prefShowTouchZ = prefs.getBoolean(KEY_SHOW_TOUCH_Z, false)
-        prefShowTouchDpad = prefs.getBoolean(KEY_SHOW_TOUCH_DPAD, false)
-        prefShowTouchCstick = prefs.getBoolean(KEY_SHOW_TOUCH_CSTICK, false)
-        prefGraphicsProfile = prefs.getInt(KEY_GRAPHICS_PROFILE, 0).coerceIn(0, 2)
-        prefShaderMode = prefs.getInt(KEY_SHADER_MODE, 0).coerceIn(0, 2)
-        prefAnisotropyLevel = prefs.getInt(KEY_ANISOTROPY_LEVEL, 0).coerceIn(0, 4)
-        prefWidescreenHack = prefs.getBoolean(KEY_WIDESCREEN_HACK, false)
-        prefVsync = prefs.getBoolean(KEY_VSYNC, false)
-        prefTelemetryMode = prefs.getInt(KEY_TELEMETRY_MODE, if (prefShowFps) 1 else 0).coerceIn(0, 2)
-        prefPerfLogCsv = prefs.getBoolean(KEY_PERF_LOG_CSV, false)
-        prefAutoSaveExit = prefs.getBoolean(KEY_AUTO_SAVE_EXIT, false)
-        prefEnglish = prefs.getBoolean(KEY_LANG_EN, false)
+        val s = AppPreferences.load(this)
+        prefGfxBackend = s.gfxBackend
+        prefEfbScale = s.efbScale
+        prefAspectMode = s.aspectMode
+        prefShowFps = s.showFps
+        prefOverlayOpacity = s.overlayOpacity
+        prefCpuClockPct = s.cpuClockPct
+        prefVbiSkip = s.vbiSkip
+        prefGpuTexDecode = s.gpuTexDecode
+        prefAdpfEnabled = s.adpfEnabled
+        prefControllerProfile = s.controllerProfile
+        prefAudioStretch = s.audioStretch
+        prefAudioVolume = s.audioVolume
+        prefAudioLatencyMs = s.audioLatencyMs
+        prefStickDeadzonePct = s.stickDeadzonePct
+        prefHapticFeedback = s.hapticFeedback
+        prefGameRumble = s.gameRumble
+        prefRumbleIntensityPct = s.rumbleIntensityPct
+        prefShowTouchZ = s.showTouchZ
+        prefShowTouchDpad = s.showTouchDpad
+        prefShowTouchCstick = s.showTouchCstick
+        prefGraphicsProfile = s.graphicsProfile
+        prefShaderMode = s.shaderMode
+        prefAnisotropyLevel = s.anisotropyLevel
+        prefWidescreenHack = s.widescreenHack
+        prefVsync = s.vsync
+        prefTelemetryMode = s.telemetryMode
+        prefPerfLogCsv = s.perfLogCsv
+        prefAutoSaveExit = s.autoSaveExit
+        prefEnglish = s.english
         AppStrings.isEnglish = prefEnglish
         reloadGamepadBindings()
     }
@@ -1089,35 +1052,40 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun saveSettings() {
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(KEY_GFX_BACKEND, prefGfxBackend)
-            .putInt(KEY_EFB_SCALE, prefEfbScale)
-            .putInt(KEY_ASPECT_MODE, prefAspectMode)
-            .putBoolean(KEY_SHOW_FPS, prefShowFps)
-            .putInt(KEY_OVERLAY_OPACITY, prefOverlayOpacity)
-            .putInt(KEY_CPU_CLOCK_PCT, prefCpuClockPct)
-            .putBoolean(KEY_VBI_SKIP, prefVbiSkip)
-            .putBoolean(KEY_GPU_TEX_DECODE, prefGpuTexDecode)
-            .putBoolean(KEY_ADPF_ENABLED, prefAdpfEnabled)
-            .putInt(KEY_CONTROLLER_PROFILE, prefControllerProfile)
-            .putBoolean(KEY_AUDIO_STRETCH, prefAudioStretch)
-            .putInt(KEY_AUDIO_VOLUME, prefAudioVolume)
-            .putInt(KEY_AUDIO_LATENCY_MS, prefAudioLatencyMs)
-            .putInt(KEY_STICK_DEADZONE_PCT, prefStickDeadzonePct)
-            .putBoolean(KEY_HAPTIC_FEEDBACK, prefHapticFeedback)
-            .putBoolean(KEY_SHOW_TOUCH_Z, prefShowTouchZ)
-            .putBoolean(KEY_SHOW_TOUCH_DPAD, prefShowTouchDpad)
-            .putBoolean(KEY_SHOW_TOUCH_CSTICK, prefShowTouchCstick)
-            .putInt(KEY_GRAPHICS_PROFILE, prefGraphicsProfile)
-            .putInt(KEY_SHADER_MODE, prefShaderMode)
-            .putInt(KEY_ANISOTROPY_LEVEL, prefAnisotropyLevel)
-            .putBoolean(KEY_WIDESCREEN_HACK, prefWidescreenHack)
-            .putBoolean(KEY_VSYNC, prefVsync)
-            .putInt(KEY_TELEMETRY_MODE, prefTelemetryMode)
-            .putBoolean(KEY_PERF_LOG_CSV, prefPerfLogCsv)
-            .putBoolean(KEY_AUTO_SAVE_EXIT, prefAutoSaveExit)
-            .putBoolean(KEY_LANG_EN, prefEnglish)
-            .apply()
+        AppPreferences.save(
+            this,
+            AppSettings(
+                gfxBackend = prefGfxBackend,
+                efbScale = prefEfbScale,
+                aspectMode = prefAspectMode,
+                showFps = prefShowFps,
+                overlayOpacity = prefOverlayOpacity,
+                cpuClockPct = prefCpuClockPct,
+                vbiSkip = prefVbiSkip,
+                gpuTexDecode = prefGpuTexDecode,
+                adpfEnabled = prefAdpfEnabled,
+                controllerProfile = prefControllerProfile,
+                audioStretch = prefAudioStretch,
+                audioVolume = prefAudioVolume,
+                audioLatencyMs = prefAudioLatencyMs,
+                stickDeadzonePct = prefStickDeadzonePct,
+                hapticFeedback = prefHapticFeedback,
+                gameRumble = prefGameRumble,
+                rumbleIntensityPct = prefRumbleIntensityPct,
+                showTouchZ = prefShowTouchZ,
+                showTouchDpad = prefShowTouchDpad,
+                showTouchCstick = prefShowTouchCstick,
+                graphicsProfile = prefGraphicsProfile,
+                shaderMode = prefShaderMode,
+                anisotropyLevel = prefAnisotropyLevel,
+                widescreenHack = prefWidescreenHack,
+                vsync = prefVsync,
+                telemetryMode = prefTelemetryMode,
+                perfLogCsv = prefPerfLogCsv,
+                autoSaveExit = prefAutoSaveExit,
+                english = prefEnglish
+            )
+        )
         if (::launcherHeaderBadge.isInitialized) {
             launcherHeaderBadge.text = formatHeaderBadge()
         }
@@ -1905,6 +1873,79 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             tr("Retorno tátil curto ao tocar nos botões virtuais.", "Short tactile feedback when pressing virtual buttons."),
             prefHapticFeedback
         ) { prefHapticFeedback = it }
+        addToggleRow(
+            touchTuneCard,
+            tr("Vibração do jogo (Rumble)", "Game vibration (Rumble)"),
+            tr("Vibra o aparelho quando o jogo aciona o motor de rumble (colisões, Gravity Dive).", "Vibrates the device when the game triggers the rumble motor (impacts, Gravity Dive)."),
+            prefGameRumble
+        ) {
+            prefGameRumble = it
+            if (!it) rumbleController.stop()
+        }
+
+        // Barra de intensidade + botão Testar vibração
+        touchTuneCard.addView(UiTheme.divider(ctx))
+        val rumbleBarRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, UiTheme.dp(ctx, 10f), 0, UiTheme.dp(ctx, 4f))
+        }
+        val rumbleHeaderRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val rumbleIntLabel = TextView(ctx).apply {
+            text = tr("Intensidade da vibração", "Vibration intensity")
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.ON_SURFACE)
+        }
+        val rumblePctLabel = TextView(ctx).apply {
+            text = "${prefRumbleIntensityPct}%"
+            textSize = 12.5f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(UiTheme.SECONDARY)
+            setPadding(0, 0, UiTheme.dp(ctx, 10f), 0)
+        }
+        val testRumbleBtn = UiTheme.makeActionBtn(
+            ctx,
+            tr("Testar vibração", "Test vibration"),
+            fillColor = UiTheme.SURFACE_HIGH,
+            textColor = UiTheme.ON_SURFACE,
+            strokeColor = UiTheme.OUTLINE_VARIANT,
+            radiusDp = 8f,
+            padHDp = 12f,
+            padVDp = 6f,
+            textSizeSp = 11.5f
+        ) {
+            rumbleController.testPulse(prefRumbleIntensityPct)
+        }
+        rumbleHeaderRow.addView(rumbleIntLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        rumbleHeaderRow.addView(rumblePctLabel)
+        rumbleHeaderRow.addView(testRumbleBtn)
+        rumbleBarRow.addView(rumbleHeaderRow)
+
+        val rumbleSeek = SeekBar(ctx).apply {
+            max = 80 // 20%..100%
+            progress = (prefRumbleIntensityPct - 20).coerceIn(0, 80)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    prefRumbleIntensityPct = (20 + progress).coerceIn(20, 100)
+                    rumblePctLabel.text = "${prefRumbleIntensityPct}%"
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    saveSettings()
+                    rumbleController.testPulse(prefRumbleIntensityPct)
+                }
+            })
+        }
+        rumbleBarRow.addView(
+            rumbleSeek,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = UiTheme.dp(ctx, 6f)
+            }
+        )
+        touchTuneCard.addView(rumbleBarRow)
         panelControls.addView(
             touchTuneCard,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -2313,377 +2354,25 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     // -------------------------------------------------------------------------
     // 4 & 5. SALVAR / CARREGAR ESTADO (3 SLOTS COM MINIATURA)
     // -------------------------------------------------------------------------
-    private fun getStateThumbFile(slot: Int): File {
-        val extDir = getExternalFilesDir(null) ?: filesDir
-        val dir = File(extDir, "user/StateSaves").apply { mkdirs() }
-        return File(dir, "slot_${slot}.jpg")
-    }
+    private fun getStateThumbFile(slot: Int): File = StateThumbHelper.getThumbFile(this, slot)
 
     private fun captureGameThumbnail(onDone: (Bitmap?) -> Unit) {
-        if (!surfaceReady || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-            onDone(null)
-            return
-        }
-        try {
-            val bmp = Bitmap.createBitmap(384, 216, Bitmap.Config.ARGB_8888)
-            PixelCopy.request(surfaceView, bmp, { result ->
-                if (result == PixelCopy.SUCCESS) {
-                    onDone(bmp)
-                } else {
-                    bmp.recycle()
-                    onDone(null)
-                }
-            }, telemetryHandler)
-        } catch (e: Exception) {
-            Log.w(TAG, "PixelCopy thumbnail failed: ${e.message}")
-            onDone(null)
-        }
+        StateThumbHelper.captureThumbnail(surfaceReady, surfaceView, telemetryHandler, onDone)
     }
 
     private fun saveThumbnailToDisk(slot: Int, bmp: Bitmap?) {
-        if (bmp == null || bmp.isRecycled) return
-        val copy = bmp.copy(Bitmap.Config.ARGB_8888, false) ?: return
-        val outFile = getStateThumbFile(slot)
-        thread(name = "SaveThumbThread") {
-            try {
-                FileOutputStream(outFile).use { fos ->
-                    copy.compress(Bitmap.CompressFormat.JPEG, 85, fos)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to write slot $slot thumbnail: ${e.message}")
-            } finally {
-                copy.recycle()
-            }
-        }
+        StateThumbHelper.saveThumbnailToDisk(this, slot, bmp)
     }
 
-    private fun buildStateSlotsOverlay(): FrameLayout {
-        val ctx = this
-        val backdrop = FrameLayout(ctx).apply {
-            setBackgroundColor(UiTheme.BACKDROP)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { closeStateSlotsToMenu() }
-        }
-
-        val card = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            background = UiTheme.rounded(ctx, UiTheme.SURFACE, UiTheme.OUTLINE_VARIANT, 14f, 1f)
-            setPadding(UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 16f), UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 18f))
-            isClickable = true
-        }
-
-        val header = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, UiTheme.dp(ctx, 10f))
-        }
-        stateSlotsTitleText = TextView(ctx).apply {
-            text = tr("Salvar estado", "Save state")
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(UiTheme.ON_SURFACE)
-        }
-        stateSlotsAutoLoadBtn = UiTheme.makeActionBtn(
-            ctx, "Auto-Save",
-            fillColor = UiTheme.PRIMARY, textColor = UiTheme.ON_PRIMARY,
-            strokeColor = 0, radiusDp = 8f, padHDp = 14f, padVDp = 8f, textSizeSp = 12f
-        ) {
-            if (nativeLoadState(AUTO_SAVE_SLOT)) {
-                closeInGameMenu()
-            } else {
-                stateSlotsStatusText.text = tr("Nenhum Auto-Save disponível.", "No Auto-Save available.")
-            }
-        }.apply { visibility = View.GONE }
-        val backBtn = UiTheme.makeActionBtn(
-            ctx, tr("Voltar", "Back"),
-            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
-            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 16f, padVDp = 8f, textSizeSp = 12f
-        ) { closeStateSlotsToMenu() }
-        val resumeBtn = UiTheme.makeActionBtn(
-            ctx, tr("Continuar", "Resume"),
-            fillColor = UiTheme.TERTIARY_CONTAINER, textColor = UiTheme.ON_TERTIARY_CONTAINER,
-            strokeColor = 0, radiusDp = 8f, padHDp = 16f, padVDp = 8f, textSizeSp = 12f
-        ) { closeInGameMenu() }
-
-        header.addView(stateSlotsTitleText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(
-            stateSlotsAutoLoadBtn,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = UiTheme.dp(ctx, 8f)
-            }
-        )
-        header.addView(backBtn)
-        header.addView(
-            resumeBtn,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                leftMargin = UiTheme.dp(ctx, 8f)
-            }
-        )
-        card.addView(header)
-
-        // Status banner strip
-        stateSlotsBannerBox = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 8f, 1f)
-            setPadding(UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 8f), UiTheme.dp(ctx, 12f), UiTheme.dp(ctx, 8f))
-        }
-        stateSlotsStatusText = TextView(ctx).apply {
-            text = tr("Escolha um slot.", "Choose a slot.")
-            textSize = 12f
-            setTextColor(UiTheme.ON_SURFACE)
-        }
-        stateSlotsBannerBox.addView(stateSlotsStatusText)
-        card.addView(
-            stateSlotsBannerBox,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = UiTheme.dp(ctx, 14f)
-            }
-        )
-
-        // 3 horizontal slot cards
-        val slotsRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        stateSlotCards.clear()
-        for (slot in 1..3) {
-            val slotCard = LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 10f, 1.2f)
-                setPadding(UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 10f))
-                isClickable = true
-                isFocusable = true
-            }
-
-            val thumbBox = FrameLayout(ctx).apply {
-                background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOWEST, UiTheme.OUTLINE_VARIANT, 8f, 1f, dashed = true)
-            }
-            val thumbImg = ImageView(ctx).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
-            }
-            val emptyLbl = TextView(ctx).apply {
-                text = tr("Vazio", "Empty")
-                textSize = 12f
-                setTextColor(UiTheme.OUTLINE)
-                gravity = Gravity.CENTER
-            }
-            thumbBox.addView(
-                thumbImg,
-                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-            )
-            thumbBox.addView(
-                emptyLbl,
-                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-            )
-            slotCard.addView(
-                thumbBox,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, UiTheme.dp(ctx, 102f))
-            )
-
-            val metaRow = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, UiTheme.dp(ctx, 10f), 0, UiTheme.dp(ctx, 2f))
-            }
-            val titleLbl = TextView(ctx).apply {
-                text = "Slot $slot"
-                textSize = 14f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(UiTheme.ON_SURFACE)
-            }
-            val badgeLbl = TextView(ctx).apply {
-                text = ""
-                textSize = 11f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(UiTheme.TERTIARY)
-            }
-            metaRow.addView(titleLbl, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            metaRow.addView(badgeLbl)
-            slotCard.addView(metaRow)
-
-            val timeLbl = TextView(ctx).apply {
-                text = tr("Sem save", "No save")
-                textSize = 11.5f
-                typeface = Typeface.MONOSPACE
-                setTextColor(UiTheme.ON_SURFACE_VARIANT)
-            }
-            val hintLbl = TextView(ctx).apply {
-                text = ""
-                textSize = 11f
-                setTextColor(UiTheme.SECONDARY)
-                setPadding(0, UiTheme.dp(ctx, 6f), 0, 0)
-            }
-            slotCard.addView(timeLbl)
-            slotCard.addView(hintLbl)
-
-            slotCard.setOnClickListener { onStateSlotClicked(slot) }
-
-            slotsRow.addView(
-                slotCard,
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (slot > 1) leftMargin = UiTheme.dp(ctx, 12f)
-                }
-            )
-            stateSlotCards.add(
-                StateSlotCardViews(slot, slotCard, thumbBox, thumbImg, emptyLbl, titleLbl, badgeLbl, timeLbl, hintLbl)
-            )
-        }
-        card.addView(slotsRow)
-
-        backdrop.addView(
-            card,
-            FrameLayout.LayoutParams(UiTheme.dp(ctx, 650f), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
-        )
-        return backdrop
-    }
+    private fun buildStateSlotsOverlay(): FrameLayout = stateSlotsController.build()
 
     private fun openStateSlotsOverlay(saveMode: Boolean) {
-        stateSlotsSaveMode = saveMode
-        pendingOverwriteSlot = -1
         inGameMenuOverlay.visibility = View.GONE
-        stateSlotsTitleText.text = if (saveMode) tr("Salvar estado", "Save state") else tr("Carregar estado", "Load state")
-        stateSlotsAutoLoadBtn.visibility = if (!saveMode && nativeHasSaveState(AUTO_SAVE_SLOT)) View.VISIBLE else View.GONE
-        stateSlotsBannerBox.background = UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 8f, 1f)
-        stateSlotsStatusText.text = if (saveMode) {
-            tr("Toque em um slot para salvar o momento atual com prévia.", "Tap a slot to save the current moment with a preview.")
-        } else {
-            tr("Toque em um slot salvo para carregar.", "Tap a saved slot to load.")
-        }
-        stateSlotsStatusText.setTextColor(UiTheme.ON_SURFACE)
-        refreshStateSlotsUI()
-        stateSlotsOverlay.visibility = View.VISIBLE
+        stateSlotsController.open(saveMode)
     }
 
     private fun closeStateSlotsToMenu() {
-        stateSlotsOverlay.visibility = View.GONE
-        refreshInGameMenuState()
-        inGameMenuOverlay.visibility = View.VISIBLE
-    }
-
-    private fun refreshStateSlotsUI(justSavedSlot: Int = -1, justSavedThumb: Bitmap? = null) {
-        val fmt = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
-        for (card in stateSlotCards) {
-            val slot = card.slot
-            val hasState = (slot == justSavedSlot) || nativeHasSaveState(slot)
-            val thumbFile = getStateThumbFile(slot)
-
-            var bmp: Bitmap? = null
-            if (slot == justSavedSlot && justSavedThumb != null && !justSavedThumb.isRecycled) {
-                bmp = justSavedThumb
-            } else if (hasState && thumbFile.exists()) {
-                try {
-                    bmp = BitmapFactory.decodeFile(thumbFile.absolutePath)
-                } catch (_: Exception) {
-                }
-            }
-
-            if (bmp != null) {
-                card.thumbImage.setImageBitmap(bmp)
-                card.thumbImage.visibility = View.VISIBLE
-                card.emptyLabel.visibility = View.GONE
-                card.thumbBox.background = UiTheme.rounded(this, UiTheme.SURFACE_LOWEST, UiTheme.OUTLINE_VARIANT, 8f, 1f)
-            } else {
-                card.thumbImage.setImageDrawable(null)
-                card.thumbImage.visibility = View.GONE
-                card.emptyLabel.visibility = View.VISIBLE
-                card.emptyLabel.text = if (hasState) tr("Salvo\n(sem prévia)", "Saved\n(no preview)") else tr("Vazio", "Empty")
-                card.thumbBox.background = UiTheme.rounded(this, UiTheme.SURFACE_LOWEST, UiTheme.OUTLINE_VARIANT, 8f, 1f, dashed = !hasState)
-            }
-
-            card.timeLabel.text = when {
-                slot == justSavedSlot -> fmt.format(Date())
-                hasState && thumbFile.exists() -> fmt.format(Date(thumbFile.lastModified()))
-                hasState -> tr("Estado salvo", "Saved state")
-                else -> tr("Sem save", "No save")
-            }
-
-            if (stateSlotsSaveMode) {
-                val awaitingConfirm = (pendingOverwriteSlot == slot)
-                card.container.isEnabled = true
-                card.container.alpha = 1.0f
-                card.badgeLabel.text = when {
-                    awaitingConfirm -> tr("Confirmar?", "Confirm?")
-                    hasState -> tr("Salvo", "Saved")
-                    else -> ""
-                }
-                card.badgeLabel.setTextColor(if (awaitingConfirm) UiTheme.ERROR else UiTheme.TERTIARY)
-                card.hintLabel.text = when {
-                    awaitingConfirm -> tr("Toque novamente para sobrescrever", "Tap again to overwrite")
-                    hasState -> tr("Toque para sobrescrever", "Tap to overwrite")
-                    else -> tr("Toque para salvar aqui", "Tap to save here")
-                }
-                card.hintLabel.setTextColor(
-                    when {
-                        awaitingConfirm -> UiTheme.ERROR
-                        hasState -> UiTheme.ON_SURFACE_VARIANT
-                        else -> UiTheme.SECONDARY
-                    }
-                )
-                card.container.background = when {
-                    awaitingConfirm -> UiTheme.rounded(this, UiTheme.ERROR_CONTAINER, UiTheme.ERROR, 10f, 1.8f)
-                    hasState -> UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.SECONDARY, 10f, 1.5f)
-                    else -> UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 10f, 1f)
-                }
-            } else {
-                card.container.isEnabled = hasState
-                card.container.alpha = if (hasState) 1.0f else 0.45f
-                card.badgeLabel.text = if (hasState) tr("Disponível", "Available") else ""
-                card.hintLabel.text = if (hasState) tr("Toque para retomar deste ponto", "Tap to resume from here") else ""
-                card.hintLabel.setTextColor(UiTheme.TERTIARY)
-                card.container.background = if (hasState) {
-                    UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.TERTIARY, 10f, 1.5f)
-                } else {
-                    UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 10f, 1f)
-                }
-            }
-        }
-    }
-
-    private fun onStateSlotClicked(slot: Int) {
-        if (stateSlotsSaveMode) {
-            if (nativeHasSaveState(slot) && pendingOverwriteSlot != slot) {
-                pendingOverwriteSlot = slot
-                stateSlotsBannerBox.background = UiTheme.rounded(this, UiTheme.ERROR_CONTAINER, UiTheme.ERROR, 8f, 1.2f)
-                stateSlotsStatusText.setTextColor(UiTheme.ON_ERROR_CONTAINER)
-                stateSlotsStatusText.text = tr(
-                    "Slot $slot já possui um estado salvo. Toque novamente para sobrescrever.",
-                    "Slot $slot already has a saved state. Tap again to overwrite."
-                )
-                refreshStateSlotsUI()
-                return
-            }
-            pendingOverwriteSlot = -1
-            if (!nativeSaveState(slot)) {
-                stateSlotsStatusText.text = tr("Não foi possível salvar no Slot $slot.", "Could not save to Slot $slot.")
-                return
-            }
-            stateSlotsBannerBox.background = UiTheme.rounded(this, 0x33006C45, UiTheme.TERTIARY, 8f, 1.2f)
-            stateSlotsStatusText.setTextColor(UiTheme.ON_SURFACE)
-            val thumb = pendingStateThumbnail
-            if (thumb != null && !thumb.isRecycled) {
-                saveThumbnailToDisk(slot, thumb)
-                stateSlotsStatusText.text = tr("✓  Estado e imagem salvos no Slot $slot!", "✓  State and preview saved to Slot $slot!")
-                refreshStateSlotsUI(justSavedSlot = slot, justSavedThumb = thumb)
-            } else {
-                stateSlotsStatusText.text = tr("✓  Estado salvo no Slot $slot!", "✓  State saved to Slot $slot!")
-                refreshStateSlotsUI(justSavedSlot = slot)
-                captureGameThumbnail { fresh ->
-                    if (fresh != null) {
-                        pendingStateThumbnail = fresh
-                        saveThumbnailToDisk(slot, fresh)
-                        refreshStateSlotsUI(justSavedSlot = slot, justSavedThumb = fresh)
-                    }
-                }
-            }
-        } else {
-            if (nativeLoadState(slot)) {
-                closeInGameMenu()
-            } else {
-                stateSlotsStatusText.text = tr("Slot $slot está vazio.", "Slot $slot is empty.")
-            }
-        }
+        stateSlotsController.closeToMenu()
     }
 
     private fun refreshInGameMenuState() {
@@ -2737,7 +2426,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun closeInGameMenu() {
         pendingResetConfirm = false
-        pendingOverwriteSlot = -1
+        stateSlotsController.resetPendingOverwrite()
         stateSlotsOverlay.visibility = View.GONE
         inGameMenuOverlay.visibility = View.GONE
         hideSystemUI()
@@ -2754,6 +2443,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         nativeSetEmulationSpeed(1.0f)
         isStopping = true
         telemetryHandler.removeCallbacks(telemetryRunnable)
+        telemetryHandler.removeCallbacks(rumbleRunnable)
+        rumbleController.stop()
         stopAdpfSession()
         stateSlotsOverlay.visibility = View.GONE
         inGameMenuOverlay.visibility = View.GONE
@@ -3317,7 +3008,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         hideSystemUI()
         applyNativeSettingsNow()
         telemetryHandler.removeCallbacks(telemetryRunnable)
+        telemetryHandler.removeCallbacks(rumbleRunnable)
+        rumbleController.stop()
         telemetryHandler.post(telemetryRunnable)
+        telemetryHandler.postDelayed(rumbleRunnable, 100L)
         Log.i(TAG, "Starting game from launcher: ${game.pathOrUri}")
         nativeStartGame(game.pathOrUri)
     }
@@ -3376,353 +3070,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    private inner class VirtualStickView(context: Context) : View(context) {
-        private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x99252022.toInt()
-            style = Paint.Style.FILL
-        }
-        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xCC8E8286.toInt()
-            style = Paint.Style.STROKE
-            strokeWidth = 2f * resources.displayMetrics.density
-        }
-        private val selectedRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = UiTheme.SECONDARY
-            style = Paint.Style.STROKE
-            strokeWidth = 3f * resources.displayMetrics.density
-        }
-        private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xDD3D383A.toInt()
-            style = Paint.Style.FILL
-        }
-        private val knobStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xCCC9BEC2.toInt()
-            style = Paint.Style.STROKE
-            strokeWidth = 1.5f * resources.displayMetrics.density
-        }
-
-        private var activePointerId = MotionEvent.INVALID_POINTER_ID
-        private var stickX = 0f
-        private var stickY = 0f
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val cx = width / 2f
-            val cy = height / 2f
-            val outerR = (minOf(width, height) / 2f) - (6f * resources.displayMetrics.density)
-            val knobR = outerR * 0.38f
-            val maxMove = outerR - knobR * 0.6f
-
-            canvas.drawCircle(cx, cy, outerR, basePaint)
-            val useSelected = isEditingControls && selectedControlId == ControlLayoutManager.CTRL_STICK
-            canvas.drawCircle(cx, cy, outerR, if (useSelected) selectedRingPaint else ringPaint)
-            val kx = cx + stickX * maxMove
-            val ky = cy - stickY * maxMove
-            canvas.drawCircle(kx, ky, knobR, knobPaint)
-            canvas.drawCircle(kx, ky, knobR, knobStrokePaint)
-        }
-
-        private fun updateFromPointer(px: Float, py: Float) {
-            val cx = width / 2f
-            val cy = height / 2f
-            val outerR = (minOf(width, height) / 2f) - (6f * resources.displayMetrics.density)
-            val maxMove = outerR * 0.72f
-            var dx = (px - cx) / maxMove
-            var dy = -(py - cy) / maxMove
-            val mag = hypot(dx, dy)
-            if (mag > 1f) {
-                dx /= mag
-                dy /= mag
-            }
-            stickX = dx
-            stickY = dy
-            touchMainX = dx
-            touchMainY = dy
-            pushTouchSticks()
-            if (!prefShowTouchDpad) {
-                nativeSetButton(BTN_DLEFT, dx < -0.5f)
-                nativeSetButton(BTN_DRIGHT, dx > 0.5f)
-                nativeSetButton(BTN_DUP, dy > 0.5f)
-                nativeSetButton(BTN_DDOWN, dy < -0.5f)
-            }
-            invalidate()
-        }
-
-        private fun resetStick() {
-            activePointerId = MotionEvent.INVALID_POINTER_ID
-            stickX = 0f
-            stickY = 0f
-            touchMainX = 0f
-            touchMainY = 0f
-            pushTouchSticks()
-            if (!prefShowTouchDpad) {
-                nativeSetButton(BTN_DLEFT, false)
-                nativeSetButton(BTN_DRIGHT, false)
-                nativeSetButton(BTN_DUP, false)
-                nativeSetButton(BTN_DDOWN, false)
-            }
-            invalidate()
-        }
-
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            if (isEditingControls) {
-                return handleControlDrag(ControlLayoutManager.CTRL_STICK, this, event)
-            }
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    activePointerId = event.getPointerId(0)
-                    updateFromPointer(event.getX(0), event.getY(0))
-                    return true
-                }
-                MotionEvent.ACTION_POINTER_DOWN -> {
-                    if (activePointerId == MotionEvent.INVALID_POINTER_ID) {
-                        val idx = event.actionIndex
-                        activePointerId = event.getPointerId(idx)
-                        updateFromPointer(event.getX(idx), event.getY(idx))
-                    }
-                    return true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val idx = event.findPointerIndex(activePointerId)
-                    if (idx >= 0) updateFromPointer(event.getX(idx), event.getY(idx))
-                    return true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    resetStick()
-                    return true
-                }
-                MotionEvent.ACTION_POINTER_UP -> {
-                    if (event.getPointerId(event.actionIndex) == activePointerId) resetStick()
-                    return true
-                }
-            }
-            return super.onTouchEvent(event)
-        }
-    }
-
-    private inner class VirtualCStickView(context: Context) : View(context) {
-        private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x99252022.toInt()
-            style = Paint.Style.FILL
-        }
-        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xCCEAB308.toInt()
-            style = Paint.Style.STROKE
-            strokeWidth = 2f * resources.displayMetrics.density
-        }
-        private val selectedRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = UiTheme.SECONDARY
-            style = Paint.Style.STROKE
-            strokeWidth = 3f * resources.displayMetrics.density
-        }
-        private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xDDC89600.toInt()
-            style = Paint.Style.FILL
-        }
-        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF1A1400.toInt()
-            textSize = 13f * resources.displayMetrics.density
-            typeface = Typeface.DEFAULT_BOLD
-            textAlign = Paint.Align.CENTER
-        }
-
-        private var activePointerId = MotionEvent.INVALID_POINTER_ID
-        private var stickX = 0f
-        private var stickY = 0f
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val cx = width / 2f
-            val cy = height / 2f
-            val outerR = (minOf(width, height) / 2f) - (5f * resources.displayMetrics.density)
-            val knobR = outerR * 0.42f
-            val maxMove = outerR - knobR * 0.6f
-
-            canvas.drawCircle(cx, cy, outerR, basePaint)
-            val useSelected = isEditingControls && selectedControlId == ControlLayoutManager.CTRL_CSTICK
-            canvas.drawCircle(cx, cy, outerR, if (useSelected) selectedRingPaint else ringPaint)
-            val kx = cx + stickX * maxMove
-            val ky = cy - stickY * maxMove
-            canvas.drawCircle(kx, ky, knobR, knobPaint)
-            canvas.drawText("C", kx, ky + (4.5f * resources.displayMetrics.density), textPaint)
-        }
-
-        private fun updateFromPointer(px: Float, py: Float) {
-            val cx = width / 2f
-            val cy = height / 2f
-            val outerR = (minOf(width, height) / 2f) - (5f * resources.displayMetrics.density)
-            val maxMove = outerR * 0.72f
-            var dx = (px - cx) / maxMove
-            var dy = -(py - cy) / maxMove
-            val mag = hypot(dx, dy)
-            if (mag > 1f) {
-                dx /= mag
-                dy /= mag
-            }
-            stickX = dx
-            stickY = dy
-            touchCX = dx
-            touchCY = dy
-            pushTouchSticks()
-            invalidate()
-        }
-
-        private fun resetStick() {
-            activePointerId = MotionEvent.INVALID_POINTER_ID
-            stickX = 0f
-            stickY = 0f
-            touchCX = 0f
-            touchCY = 0f
-            pushTouchSticks()
-            invalidate()
-        }
-
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            if (isEditingControls) {
-                return handleControlDrag(ControlLayoutManager.CTRL_CSTICK, this, event)
-            }
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    activePointerId = event.getPointerId(0)
-                    updateFromPointer(event.getX(0), event.getY(0))
-                    return true
-                }
-                MotionEvent.ACTION_POINTER_DOWN -> {
-                    if (activePointerId == MotionEvent.INVALID_POINTER_ID) {
-                        val idx = event.actionIndex
-                        activePointerId = event.getPointerId(idx)
-                        updateFromPointer(event.getX(idx), event.getY(idx))
-                    }
-                    return true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val idx = event.findPointerIndex(activePointerId)
-                    if (idx >= 0) updateFromPointer(event.getX(idx), event.getY(idx))
-                    return true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    resetStick()
-                    return true
-                }
-                MotionEvent.ACTION_POINTER_UP -> {
-                    if (event.getPointerId(event.actionIndex) == activePointerId) resetStick()
-                    return true
-                }
-            }
-            return super.onTouchEvent(event)
-        }
-    }
-
-    private inner class VirtualDPadView(context: Context) : View(context) {
-        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xCC2E292B.toInt()
-            style = Paint.Style.FILL
-        }
-        private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xDD4F46E5.toInt()
-            style = Paint.Style.FILL
-        }
-        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = UiTheme.OUTLINE
-            style = Paint.Style.STROKE
-            strokeWidth = 1.5f * resources.displayMetrics.density
-        }
-        private val selectedStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = UiTheme.SECONDARY
-            style = Paint.Style.STROKE
-            strokeWidth = 2.5f * resources.displayMetrics.density
-        }
-        private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = UiTheme.ON_SURFACE
-            textSize = 11f * resources.displayMetrics.density
-            textAlign = Paint.Align.CENTER
-        }
-
-        private var activeMask = 0
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val w = width.toFloat()
-            val h = height.toFloat()
-            val armW = w / 3f
-            val armH = h / 3f
-            val r = 7f * resources.displayMetrics.density
-            val sp = if (isEditingControls && selectedControlId == ControlLayoutManager.CTRL_DPAD) {
-                selectedStrokePaint
-            } else {
-                strokePaint
-            }
-
-            // Vertical bar & Horizontal bar
-            canvas.drawRoundRect(armW, 2f, armW * 2f, h - 2f, r, r, fillPaint)
-            canvas.drawRoundRect(2f, armH, w - 2f, armH * 2f, r, r, fillPaint)
-
-            // Active directional highlights
-            if ((activeMask and 1) != 0) canvas.drawRoundRect(armW, 2f, armW * 2f, armH, r, r, activePaint)
-            if ((activeMask and 2) != 0) canvas.drawRoundRect(armW, armH * 2f, armW * 2f, h - 2f, r, r, activePaint)
-            if ((activeMask and 4) != 0) canvas.drawRoundRect(2f, armH, armW, armH * 2f, r, r, activePaint)
-            if ((activeMask and 8) != 0) canvas.drawRoundRect(armW * 2f, armH, w - 2f, armH * 2f, r, r, activePaint)
-
-            canvas.drawRoundRect(armW, 2f, armW * 2f, h - 2f, r, r, sp)
-            canvas.drawRoundRect(2f, armH, w - 2f, armH * 2f, r, r, sp)
-
-            val ty = 4f * resources.displayMetrics.density
-            canvas.drawText("▲", w / 2f, armH * 0.55f + ty, arrowPaint)
-            canvas.drawText("▼", w / 2f, armH * 2.5f + ty, arrowPaint)
-            canvas.drawText("◀", armW * 0.5f, h / 2f + ty, arrowPaint)
-            canvas.drawText("▶", armW * 2.5f, h / 2f + ty, arrowPaint)
-        }
-
-        private fun updateDir(px: Float, py: Float) {
-            val dx = (px - width / 2f) / (width / 2f)
-            val dy = (py - height / 2f) / (height / 2f)
-            var next = 0
-            if (hypot(dx, dy) > 0.22f) {
-                if (dy < -0.35f) next = next or 1
-                if (dy > 0.35f) next = next or 2
-                if (dx < -0.35f) next = next or 4
-                if (dx > 0.35f) next = next or 8
-            }
-            if (next != activeMask) {
-                if (next != 0) triggerHaptic(this)
-                activeMask = next
-                nativeSetButton(BTN_DUP, (next and 1) != 0)
-                nativeSetButton(BTN_DDOWN, (next and 2) != 0)
-                nativeSetButton(BTN_DLEFT, (next and 4) != 0)
-                nativeSetButton(BTN_DRIGHT, (next and 8) != 0)
-                invalidate()
-            }
-        }
-
-        private fun clearDir() {
-            if (activeMask != 0) {
-                activeMask = 0
-                nativeSetButton(BTN_DUP, false)
-                nativeSetButton(BTN_DDOWN, false)
-                nativeSetButton(BTN_DLEFT, false)
-                nativeSetButton(BTN_DRIGHT, false)
-                invalidate()
-            }
-        }
-
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            if (isEditingControls) {
-                return handleControlDrag(ControlLayoutManager.CTRL_DPAD, this, event)
-            }
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                    updateDir(event.x, event.y)
-                    return true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    clearDir()
-                    return true
-                }
-            }
-            return super.onTouchEvent(event)
-        }
-    }
-
     private fun buildTouchOverlay(): FrameLayout {
         val ctx = this
         val overlay = FrameLayout(ctx)
@@ -3747,7 +3094,27 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             overlay.addView(view, lp)
         }
 
-        addAt(ControlLayoutManager.CTRL_STICK, VirtualStickView(ctx), Gravity.BOTTOM or Gravity.START, 24, 24, 166, 166)
+        addAt(
+            ControlLayoutManager.CTRL_STICK,
+            VirtualStickView(
+                ctx,
+                isEditing = { isEditingControls },
+                isSelected = { selectedControlId == ControlLayoutManager.CTRL_STICK },
+                onDrag = { v, ev -> handleControlDrag(ControlLayoutManager.CTRL_STICK, v, ev) },
+                onStickMoved = { dx, dy ->
+                    touchMainX = dx
+                    touchMainY = dy
+                    pushTouchSticks()
+                    if (!prefShowTouchDpad) {
+                        nativeSetButton(BTN_DLEFT, dx < -0.5f)
+                        nativeSetButton(BTN_DRIGHT, dx > 0.5f)
+                        nativeSetButton(BTN_DUP, dy > 0.5f)
+                        nativeSetButton(BTN_DDOWN, dy < -0.5f)
+                    }
+                }
+            ),
+            Gravity.BOTTOM or Gravity.START, 24, 24, 166, 166
+        )
         addAt(
             ControlLayoutManager.CTRL_L,
             makeTouchButton(
@@ -3814,12 +3181,34 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         )
         addAt(
             ControlLayoutManager.CTRL_DPAD,
-            VirtualDPadView(ctx),
+            VirtualDPadView(
+                ctx,
+                isEditing = { isEditingControls },
+                isSelected = { selectedControlId == ControlLayoutManager.CTRL_DPAD },
+                onDrag = { v, ev -> handleControlDrag(ControlLayoutManager.CTRL_DPAD, v, ev) },
+                onHaptic = { v -> triggerHaptic(v) },
+                onDirectionChanged = { up, down, left, right ->
+                    nativeSetButton(BTN_DUP, up)
+                    nativeSetButton(BTN_DDOWN, down)
+                    nativeSetButton(BTN_DLEFT, left)
+                    nativeSetButton(BTN_DRIGHT, right)
+                }
+            ),
             Gravity.BOTTOM or Gravity.START, 206, 26, 114, 114
         )
         addAt(
             ControlLayoutManager.CTRL_CSTICK,
-            VirtualCStickView(ctx),
+            VirtualCStickView(
+                ctx,
+                isEditing = { isEditingControls },
+                isSelected = { selectedControlId == ControlLayoutManager.CTRL_CSTICK },
+                onDrag = { v, ev -> handleControlDrag(ControlLayoutManager.CTRL_CSTICK, v, ev) },
+                onStickMoved = { dx, dy ->
+                    touchCX = dx
+                    touchCY = dy
+                    pushTouchSticks()
+                }
+            ),
             Gravity.BOTTOM or Gravity.END, 214, 24, 96, 96
         )
 
@@ -4088,205 +3477,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     // -------------------------------------------------------------------------
     // 8. REMAPEAMENTO DE CONTROLE FÍSICO — 3×4 Hardware Grid
     // -------------------------------------------------------------------------
-    private fun buildGamepadRemapOverlay(): FrameLayout {
-        val ctx = this
-        val backdrop = FrameLayout(ctx).apply {
-            setBackgroundColor(UiTheme.SURFACE)
-            isClickable = true
-            isFocusable = true
-        }
+    private fun buildGamepadRemapOverlay(): FrameLayout = gamepadRemapController.build()
 
-        val shell = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+    private fun refreshRemapUI() = gamepadRemapController.refresh()
 
-        // Top Header
-        val header = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(UiTheme.SURFACE)
-            setPadding(UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 10f))
-        }
-        val title = TextView(ctx).apply {
-            text = tr("Remapear controle", "Remap controller")
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(UiTheme.ON_SURFACE)
-        }
-        val resetBtn = UiTheme.makeActionBtn(
-            ctx, tr("Padrão", "Defaults"),
-            fillColor = UiTheme.ERROR_CONTAINER, textColor = UiTheme.ON_ERROR_CONTAINER,
-            strokeColor = 0, radiusDp = 8f, padHDp = 14f, padVDp = 8f, textSizeSp = 12f
-        ) {
-            listeningRemapBtnId = null
-            ControlLayoutManager.resetGamepadBindings(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
-            reloadGamepadBindings()
-            refreshRemapUI()
-            remapStatusText.text = tr("Mapeamento restaurado para o padrão.", "Bindings restored to defaults.")
-        }
-        val closeBtn = UiTheme.makeActionBtn(
-            ctx, tr("Fechar", "Close"),
-            fillColor = UiTheme.SURFACE_HIGH, textColor = UiTheme.ON_SURFACE,
-            strokeColor = UiTheme.OUTLINE_VARIANT, radiusDp = 8f, padHDp = 16f, padVDp = 8f, textSizeSp = 12f
-        ) { closeGamepadRemapOverlay() }
+    private fun openGamepadRemapOverlay() = gamepadRemapController.open()
 
-        header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(resetBtn)
-        header.addView(
-            closeBtn,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                leftMargin = UiTheme.dp(ctx, 8f)
-            }
-        )
-        shell.addView(header)
-        shell.addView(UiTheme.divider(ctx))
-
-        // Body
-        val body = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(UiTheme.BG)
-            setPadding(UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 20f), UiTheme.dp(ctx, 14f))
-        }
-
-        remapBannerBox = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 8f, 1f)
-            setPadding(UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 10f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 10f))
-            isClickable = true
-            setOnClickListener {
-                if (listeningRemapBtnId != null) {
-                    listeningRemapBtnId = null
-                    refreshRemapUI()
-                }
-            }
-        }
-        remapStatusText = TextView(ctx).apply {
-            text = tr(
-                "Toque em um botão abaixo e pressione a tecla desejada no controle Bluetooth/USB.",
-                "Tap a button below and press the desired key on your Bluetooth/USB controller."
-            )
-            textSize = 12f
-            setTextColor(UiTheme.ON_SURFACE_VARIANT)
-        }
-        remapBannerBox.addView(remapStatusText)
-        body.addView(
-            remapBannerBox,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = UiTheme.dp(ctx, 14f)
-            }
-        )
-
-        val scroll = ScrollView(ctx)
-        val grid = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        remapCards.clear()
-
-        val specs = ControlLayoutManager.GAMEPAD_SPECS
-        var idx = 0
-        while (idx < specs.size) {
-            val row = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, UiTheme.dp(ctx, 4f), 0, UiTheme.dp(ctx, 4f))
-            }
-            for (col in 0..2) {
-                val itemIdx = idx + col
-                if (itemIdx < specs.size) {
-                    val spec = specs[itemIdx]
-                    val cell = LinearLayout(ctx).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        background = UiTheme.rounded(ctx, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 8f, 1f)
-                        setPadding(UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 13f), UiTheme.dp(ctx, 14f), UiTheme.dp(ctx, 13f))
-                        isClickable = true
-                        isFocusable = true
-                        setOnClickListener {
-                            listeningRemapBtnId = spec.btnId
-                            refreshRemapUI()
-                        }
-                    }
-                    val nameLbl = TextView(ctx).apply {
-                        text = ControlLayoutManager.gamepadLabel(spec.btnId)
-                        textSize = 13f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(UiTheme.ON_SURFACE)
-                        maxLines = 1
-                    }
-                    val keyLbl = TextView(ctx).apply {
-                        text = ""
-                        textSize = 12f
-                        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-                        setTextColor(UiTheme.SECONDARY)
-                        maxLines = 1
-                    }
-                    cell.addView(nameLbl, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                    cell.addView(keyLbl)
-                    remapCards[spec.btnId] = RemapCardViews(cell, nameLbl, keyLbl)
-                    row.addView(
-                        cell,
-                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                            if (col > 0) leftMargin = UiTheme.dp(ctx, 10f)
-                        }
-                    )
-                }
-            }
-            grid.addView(row)
-            idx += 3
-        }
-        scroll.addView(grid)
-        body.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-
-        shell.addView(body, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        backdrop.addView(
-            shell,
-            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-        )
-        return backdrop
-    }
-
-    private fun refreshRemapUI() {
-        for (spec in ControlLayoutManager.GAMEPAD_SPECS) {
-            val views = remapCards[spec.btnId] ?: continue
-            val isListening = (listeningRemapBtnId == spec.btnId)
-            val keyCode = gamepadBindings[spec.btnId] ?: spec.defaultKeyCode
-            val keyName = ControlLayoutManager.formatKeyCode(keyCode)
-            views.keyLabel.text = if (isListening) tr("PRESSIONE...", "PRESS KEY...") else keyName
-            views.keyLabel.setTextColor(if (isListening) UiTheme.ON_PRIMARY else UiTheme.SECONDARY)
-            views.container.background = if (isListening) {
-                UiTheme.rounded(this, UiTheme.PRIMARY_CONTAINER, UiTheme.PRIMARY, 8f, 1.5f)
-            } else {
-                UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 8f, 1f)
-            }
-        }
-        val activeSpec = ControlLayoutManager.GAMEPAD_SPECS.find { it.btnId == listeningRemapBtnId }
-        if (activeSpec != null) {
-            val activeLabel = ControlLayoutManager.gamepadLabel(activeSpec.btnId)
-            remapBannerBox.background = UiTheme.rounded(this, UiTheme.PRIMARY_CONTAINER, UiTheme.PRIMARY, 8f, 1.5f)
-            remapStatusText.text = tr(
-                "Aguardando botão no controle físico para \"$activeLabel\" (toque aqui para cancelar)...",
-                "Waiting for physical controller input for \"$activeLabel\" (tap here to cancel)..."
-            )
-            remapStatusText.setTextColor(UiTheme.ON_PRIMARY)
-        } else {
-            remapBannerBox.background = UiTheme.rounded(this, UiTheme.SURFACE_LOW, UiTheme.OUTLINE_VARIANT, 8f, 1f)
-            remapStatusText.text = tr(
-                "Toque em um botão abaixo e pressione a tecla desejada no controle Bluetooth/USB.",
-                "Tap a button below and press the desired key on your Bluetooth/USB controller."
-            )
-            remapStatusText.setTextColor(UiTheme.ON_SURFACE_VARIANT)
-        }
-    }
-
-    private fun openGamepadRemapOverlay() {
-        listeningRemapBtnId = null
-        reloadGamepadBindings()
-        refreshRemapUI()
-        gamepadRemapOverlay.visibility = View.VISIBLE
-    }
-
-    private fun closeGamepadRemapOverlay() {
-        listeningRemapBtnId = null
-        gamepadRemapOverlay.visibility = View.GONE
-    }
+    private fun closeGamepadRemapOverlay() = gamepadRemapController.close()
 
     // -------------------------------------------------------------------------
     // INPUT & LIFECYCLE
@@ -4302,20 +3499,23 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun setTouchOverlayVisible(visible: Boolean) {
         touchVisible = visible
+        if (visible) {
+            rumbleController.setActiveGamepad(-1)
+        }
         if (gameStarted && !isEditingControls) {
             touchOverlay.visibility = if (visible) View.VISIBLE else View.GONE
         }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val targetBtnId = listeningRemapBtnId
+        val targetBtnId = gamepadRemapController.listeningBtnId
         if (targetBtnId != null && ::gamepadRemapOverlay.isInitialized &&
             gamepadRemapOverlay.visibility == View.VISIBLE
         ) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 val kc = event.keyCode
                 if (kc == KeyEvent.KEYCODE_BACK) {
-                    listeningRemapBtnId = null
+                    gamepadRemapController.listeningBtnId = null
                     refreshRemapUI()
                     return true
                 }
@@ -4325,13 +3525,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     ControlLayoutManager.saveGamepadBinding(getSharedPreferences(PREFS_NAME, MODE_PRIVATE), targetBtnId, kc)
                     reloadGamepadBindings()
                     val label = ControlLayoutManager.gamepadLabel(targetBtnId)
-                    listeningRemapBtnId = null
+                    gamepadRemapController.listeningBtnId = null
                     refreshRemapUI()
-                    remapStatusText.text = tr(
-                        "✓  \"$label\" mapeado para ${ControlLayoutManager.formatKeyCode(kc)}",
-                        "✓  \"$label\" mapped to ${ControlLayoutManager.formatKeyCode(kc)}"
-                    )
-                    remapStatusText.setTextColor(UiTheme.TERTIARY)
+                    gamepadRemapController.showMappedStatus(label, ControlLayoutManager.formatKeyCode(kc))
                     return true
                 }
             } else if (event.action == KeyEvent.ACTION_UP) {
@@ -4339,6 +3535,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             }
         }
         if (gameStarted && !isEditingControls && isGamepadEvent(event.device)) {
+            rumbleController.setActiveGamepad(event.deviceId)
             val btn = mapKeyCodeToButton(event.keyCode)
             if (btn != null) {
                 if (event.action == KeyEvent.ACTION_DOWN && touchVisible) {
@@ -4358,6 +3555,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK &&
             event.action == MotionEvent.ACTION_MOVE
         ) {
+            rumbleController.setActiveGamepad(event.deviceId)
             val dzThresh = prefStickDeadzonePct / 100f
             fun dz(v: Float): Float = if (abs(v) < dzThresh) 0f else v
             val lx = dz(event.getAxisValue(MotionEvent.AXIS_X))
@@ -4388,71 +3586,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun findSavedGame(gameDir: File): SelectedGame? {
-        val intentPath = intent?.getStringExtra("game_path")
-        if (!intentPath.isNullOrEmpty()) {
-            if (intentPath.startsWith("content://")) {
-                val uri = Uri.parse(intentPath)
-                if (ContentBridge.canOpenDirectly(uri)) {
-                    val name = ContentBridge.getDisplayName(intentPath).ifBlank { "game.rvz" }
-                    val sz = ContentBridge.getSizeAndIsDirectory(intentPath).coerceAtLeast(0L)
-                    return SelectedGame(intentPath, name, sz)
-                }
-            } else {
-                val f = File(intentPath)
-                if (f.exists() && f.isFile) return SelectedGame(f.absolutePath, f.name, f.length())
-            }
-        }
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val savedPath = prefs.getString(KEY_GAME_PATH, null)
-        if (!savedPath.isNullOrEmpty()) {
-            if (savedPath.startsWith("content://")) {
-                val uri = Uri.parse(savedPath)
-                if (ContentBridge.canOpenDirectly(uri)) {
-                    val name = ContentBridge.getDisplayName(savedPath).ifBlank { "game.rvz" }
-                    val sz = prefs.getLong(KEY_GAME_SIZE, -1L).takeIf { it > 0L }
-                        ?: ContentBridge.getSizeAndIsDirectory(savedPath).coerceAtLeast(0L)
-                    return SelectedGame(savedPath, name, sz)
-                }
-            } else {
-                val f = File(savedPath)
-                if (f.exists() && f.isFile) return SelectedGame(f.absolutePath, f.name, f.length())
-            }
-        }
-        for (c in listOf("game.rvz", "game.iso", "game.wbfs", "sys/main.dol", "main.dol")) {
-            val f = File(gameDir, c)
-            if (f.exists() && f.isFile) return SelectedGame(f.absolutePath, f.name, f.length())
-        }
-        val found = gameDir.listFiles()?.firstOrNull {
-            it.isFile && it.extension.lowercase() in setOf("rvz", "iso", "wbfs", "gcm", "dol")
-        }
-        return found?.let { SelectedGame(it.absolutePath, it.name, it.length()) }
+        return GameFileHelper.findSavedGame(this, intent, gameDir, PREFS_NAME, KEY_GAME_PATH, KEY_GAME_SIZE)
     }
 
     private fun copySysAssetsIfNeeded(targetSysDir: File) {
-        val marker = File(targetSysDir, ".copied_v1")
-        if (marker.exists()) return
-        try {
-            copyAssetDir("Sys", targetSysDir)
-            marker.writeText("ok")
-            Log.i(TAG, "Copied Dolphin Sys assets to ${targetSysDir.absolutePath}")
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not copy Sys assets: ${e.message}")
-        }
-    }
-
-    private fun copyAssetDir(assetPath: String, destDir: File) {
-        val entries = assets.list(assetPath) ?: return
-        if (entries.isEmpty()) {
-            destDir.parentFile?.mkdirs()
-            assets.open(assetPath).use { input ->
-                destDir.outputStream().use { output -> input.copyTo(output) }
-            }
-        } else {
-            destDir.mkdirs()
-            for (name in entries) {
-                copyAssetDir("$assetPath/$name", File(destDir, name))
-            }
-        }
+        GameFileHelper.copySysAssetsIfNeeded(this, targetSysDir)
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -4473,37 +3611,45 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         nativeSetSurface(null, 0, 0)
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
+    private fun handleBackAction(): Boolean {
         if (isEditingControls) {
             exitControlLayoutEditor(save = false)
-            return
+            return true
         }
         if (::gamepadRemapOverlay.isInitialized && gamepadRemapOverlay.visibility == View.VISIBLE) {
             closeGamepadRemapOverlay()
-            return
+            return true
         }
         if (::stateSlotsOverlay.isInitialized && stateSlotsOverlay.visibility == View.VISIBLE) {
             closeStateSlotsToMenu()
-            return
+            return true
         }
         if (::inGameMenuOverlay.isInitialized && inGameMenuOverlay.visibility == View.VISIBLE) {
             closeInGameMenu()
-            return
+            return true
         }
         if (::settingsOverlay.isInitialized && settingsOverlay.visibility == View.VISIBLE) {
             applyNativeSettingsNow()
             settingsOverlay.visibility = View.GONE
-            return
+            return true
         }
         if (gameStarted) {
             openInGameMenu()
-            return
+            return true
         }
-        super.onBackPressed()
+        return false
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (!handleBackAction()) {
+            super.onBackPressed()
+        }
     }
 
     override fun onPause() {
+        rumbleController.stop()
         if (gameStarted) nativeSetPaused(true)
         super.onPause()
     }
@@ -4522,7 +3668,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         Log.i(TAG, "onDestroy")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backInvokedCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+            backInvokedCallback = null
+        }
         telemetryHandler.removeCallbacks(telemetryRunnable)
+        telemetryHandler.removeCallbacks(rumbleRunnable)
+        rumbleController.stop()
         stopAdpfSession()
         nativeRequestStop()
         super.onDestroy()

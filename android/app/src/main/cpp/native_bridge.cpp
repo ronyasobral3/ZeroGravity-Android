@@ -108,6 +108,32 @@ std::thread g_emu_host_thread;
 std::string g_user_dir;
 std::string g_gfx_backend = "Vulkan";
 std::atomic<int> g_controller_profile{1};  // 0=GC pure, 1=GC+Wiimote, 2=Classic Controller
+std::atomic<float> g_rumble_strength{0.0f};
+
+class ZGRumbleDevice final : public ciface::Core::Device
+{
+public:
+  class Motor final : public Output
+  {
+  public:
+    std::string GetName() const override { return "Motor 0"; }
+    void SetState(ControlState state) override
+    {
+      const float clamped = static_cast<float>(std::clamp(state, 0.0, 1.0));
+      static bool logged_once = false;
+      if (clamped > 0.05f && !logged_once)
+      {
+        logged_once = true;
+        LOGI("ZGRumbleDevice: first non-zero rumble state=%.2f", clamped);
+      }
+      g_rumble_strength.store(clamped, std::memory_order_relaxed);
+    }
+  };
+
+  ZGRumbleDevice() { AddOutput(new Motor()); }
+  std::string GetName() const override { return "Device Sensors"; }
+  std::string GetSource() const override { return "Android"; }
+};
 std::atomic<bool> g_perf_log_csv_enabled{false};
 std::atomic<int> g_batt_temp_deci_c{0};
 std::atomic<int> g_batt_pct{-1};
@@ -636,6 +662,7 @@ Java_com_zerogravity_android_MainActivity_nativeInit(JNIEnv* env, jobject, jstri
 
   WindowSystemInfo init_wsi(WindowSystemType::Android, nullptr, nullptr, nullptr);
   g_controller_interface.Initialize(init_wsi);
+  g_controller_interface.AddDevice(std::make_shared<ZGRumbleDevice>());
   Pad::Initialize();
   Wiimote::Initialize(Wiimote::InitializeMode::DO_NOT_WAIT_FOR_WIIMOTES);
 
@@ -643,16 +670,30 @@ Java_com_zerogravity_android_MainActivity_nativeInit(JNIEnv* env, jobject, jstri
   {
     if (auto* ctrl = pad_cfg->GetController(0))
     {
+      ctrl->SetDefaultDevice("Android/0/Device Sensors");
       ctrl->SetInputOverrideFunction(GCPadOverride);
-      LOGI("GCPad Port 1 InputOverride installed");
+      auto* gc_emu = static_cast<GCPad*>(ctrl);
+      if (auto* rumble = gc_emu->GetGroup(PadGroup::Rumble))
+      {
+        rumble->SetControlExpression(0, "`Android/0/Device Sensors:Motor 0`");
+      }
+      ctrl->UpdateReferences(g_controller_interface);
+      LOGI("GCPad Port 1 InputOverride + Rumble installed");
     }
   }
   if (auto* wm_cfg = Wiimote::GetConfig())
   {
     if (auto* wm = wm_cfg->GetController(0))
     {
+      wm->SetDefaultDevice("Android/0/Device Sensors");
       wm->SetInputOverrideFunction(WiimoteOverride);
-      LOGI("Wiimote 1 InputOverride installed");
+      auto* wm_emu = static_cast<WiimoteEmu::Wiimote*>(wm);
+      if (auto* rumble = wm_emu->GetWiimoteGroup(WiimoteEmu::WiimoteGroup::Rumble))
+      {
+        rumble->SetControlExpression(0, "`Android/0/Device Sensors:Motor 0`");
+      }
+      wm->UpdateReferences(g_controller_interface);
+      LOGI("Wiimote 1 InputOverride + Rumble installed");
     }
   }
   ApplyControllerProfile(g_controller_profile.load(std::memory_order_relaxed));
@@ -992,6 +1033,12 @@ Java_com_zerogravity_android_MainActivity_nativeGetEmulationThreadIds(JNIEnv* en
                            reinterpret_cast<const jint*>(tids.data()));
   }
   return arr;
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_zerogravity_android_MainActivity_nativeGetRumbleStrength(JNIEnv*, jobject)
+{
+  return g_rumble_strength.load(std::memory_order_relaxed);
 }
 
 JNIEXPORT jdouble JNICALL

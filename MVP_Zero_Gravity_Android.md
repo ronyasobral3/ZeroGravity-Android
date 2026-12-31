@@ -1,338 +1,118 @@
-# ZeroGravity-Android: plano de execução (v2)
+# ZeroGravity-Android: plano de desenvolvimento (v3)
 
-Documento para uma pessoa **ou** um agente de IA conduzir o projeto do zero, no Windows.
+Documento de referência para conduzir a evolução e manutenção do **ZeroGravity-Android** no Windows.
 
 ## 0. Como usar este documento
 
-1. Leia as seções 1 a 4 antes de executar qualquer comando.
-2. Execute as tarefas da seção 6 **em ordem**. Não avance sem cumprir o "Pronto quando".
-3. Registre cada resultado em `docs/ESTADO.md` (modelo na seção 10).
-4. Ao retomar o trabalho, leia `docs/ESTADO.md` primeiro.
+1. Ao retomar o trabalho, leia [docs/ESTADO.md](docs/ESTADO.md) primeiro.
+2. Execute uma tarefa/bloco por vez e valide o build antes de avançar.
+3. Registre resultados, medições e decisões em [docs/ESTADO.md](docs/ESTADO.md).
 
 ### 0.1 Regras para o agente de IA
 
-- Trabalhe em uma tarefa por vez, no branch `android-mvp`.
-- Antes de usar um script, alvo ou opção, leia o arquivo que o define. O upstream muda rápido.
+- Trabalhe em uma tarefa por vez.
+- Antes de usar um script, alvo ou opção, leia o arquivo que o define.
 - Não invente caminhos, flags, resultados ou medições. Se não executou, escreva "não testado".
 - Ao falhar: guarde o log, identifique o **primeiro** erro, formule uma hipótese e mude uma coisa por vez.
 - Depois de 3 tentativas sem avanço, pare e relate: comando, erro, tentativas e próxima hipótese.
 - Peça aprovação antes de: apagar pastas, instalar software, atualizar submódulos para outra revisão, fazer `push` ou publicar qualquer coisa.
 - Nunca faça commit de arquivos do jogo, código gerado, módulos compilados ou saves.
-- A escolha de CPU core (seção 7) e a mudança de escopo são decisões do responsável humano.
+- Mudanças de escopo ou arquitetura são decisões do responsável humano.
 
-## 1. Objetivo
+## 1. Objetivo e Direção de Produto
 
-Rodar o título alvo (Wii, NTSC-U, `<GAME_ID>`) como app Android ARM64, gerado por cada usuário a partir do próprio disco.
+Rodar o título alvo (Wii, NTSC-U) como app **Android ARM64** (`arm64-v8a`, API 30+, alinhado a 16 KB) em um **launcher dedicado**, enxuto e afinado para desempenho/corrida, usando a cópia legítima fornecida pelo próprio usuário via SAF Zero-Cópia.
 
-**Pergunta do MVP:** o código recompilado roda bem o bastante no PC e o projeto tem um caminho viável para ARM64?
+### Decisão arquitetural consolidada (MVP → v0.7.0)
+- **Núcleo adotado:** Dolphin **`JITARM64` + `Vulkan` (fallback OpenGL ES) + `Cubeb`** (GPL-3.0).
+- **Por que não `StaticRecomp`:** compilado e medido no PC (`26/19 FPS` vs `60/60 FPS` no `JIT64`) e diretamente no celular ARM64 `-O2` (`~17,7/15,4 FPS` vs `60/59 FPS` no `JITARM64`). O projeto foi renomeado para **ZeroGravity-Android** para refletir explicitamente o uso do `JITARM64`.
 
-| Dentro do MVP | Fora do MVP |
-|---|---|
-| Build no Windows | APK |
-| Corrida completa em JIT64 e StaticRecomp | Toque e giroscópio |
-| Medição de desempenho | Online e mods |
-| Compilação do código gerado para ARM64 | Título anterior e 32-bit |
-
-## 2. Contexto técnico
-
-Fluxo: `main.dol` (PowerPC) → **DolRecomp** → código C → módulo nativo, carregado pelo **ModernGekko** (runtime derivado do Dolphin), que fornece gráficos, áudio, entrada e serviços do Wii.
-
-Verificado no código ou na documentação do SR-Source (commit `2255352`):
-
-- Licença GPL-3.0.
-- Build no Windows: Git Bash dentro do ambiente do Visual Studio 2022 x64 (`.github/workflows/release.yml`).
-- Os downloads oficiais usam JIT64, que é x86-64.
-- O modo StaticRecomp existe, mas o README o descreve como bem mais lento no hardware de referência.
-- Não há build Android suportado.
-- O Dolphin incluído no runtime tem `Source/Android/` e o `JitArm64`.
-
-**Hipóteses ainda não testadas:**
-
-- H1: o build funciona na sua máquina com os passos abaixo.
-- H2: o código gerado compila para AArch64.
-- H3: o ModernGekko pode ser compilado para Android aproveitando o suporte do Dolphin.
-- H4: algum núcleo de CPU atinge velocidade jogável em um celular.
-
-Referências secundárias:
-
-- Projetos secundários de referência (port anterior em Android com MPL-2.0 e port Windows do mesmo título) podem ser consultados apenas para UX de toque, instalador e comparação de comportamento.
-
-## 3. Pré-requisitos
+## 2. Pré-requisitos e Build (Windows)
 
 | Item | Observação |
 |---|---|
-| Windows 10/11 64-bit | |
-| Visual Studio 2022 | carga "Desenvolvimento para desktop com C++" |
-| Git for Windows | fornece o Git Bash |
-| Python 3 | disponível como `python` |
-| CMake 3.22+ e Ninja | `winget install Ninja-build.Ninja` |
-| Android Studio | NDK, CMake e Platform-Tools |
-| Disco do jogo | sua cópia, em ISO, WBFS ou RVZ |
-| Celular ARM64 com Vulkan | necessário a partir da Etapa 1 |
-| Espaço em disco | sugestão: 30 GB ou mais |
+| Windows 10/11 64-bit | PowerShell |
+| Android SDK | `platforms/android-35`, `build-tools/35.0.0`, `ndk/27.0.12077973`, `cmake/3.22.1` |
+| JDK 17+ / 21 e Gradle 8.9 | Build do app em `android/` |
+| Runtime local (`SR-Source/`) | Bibliotecas estáticas `arm64-v8a` compiladas (ignorado pelo Git) |
+| Disco do jogo | Cópia legítima em `.rvz`, `.iso`, `.wbfs`, `.gcm` ou `.dol` (privado) |
+| Celular ARM64 | Android 11+ (`arm64-v8a`) com Vulkan ou OpenGL ES |
 
-## 4. Estrutura do projeto
+### Comandos principais
 
-```
-C:\dev\zg\
-├── SR-Source\                  # upstream, branch android-mvp
-│   ├── external\ModernGekko\   # runtime (submódulo)
-│   ├── src\recompiled\         # gerado do jogo: privado
-│   ├── game_assets\            # arquivos do jogo: privado
-│   ├── tools\                  # scripts oficiais
-│   └── build\                  # chassis, game-quick, game
-├── android\                    # app Gradle (Etapa 2)
-├── scripts\env.sh              # ambiente do Git Bash
-├── docs\ESTADO.md              # memória do projeto
-└── logs\                       # um arquivo por execução
+```powershell
+# 1. Recompilar libzgandroid.so (apenas se alterar C++/JNI)
+.\scripts\build_android_native.ps1
+
+# 2. Compilar APK (Debug ou Release assinado)
+cd android
+gradle assembleDebug
+gradle assembleRelease
 ```
 
-Use caminhos curtos, sem acentos nem espaços.
+## 3. Estrutura do repositório
 
-## 5. Ambiente
-
-Abra o **x64 Native Tools Command Prompt for VS 2022** e rode:
-
-```bat
-"C:\Program Files\Git\bin\bash.exe" -i
+```text
+d:\GitHub\OUTROS\PORT\
+├── android\                    # App Android (Gradle + Kotlin + JNI native_bridge.cpp)
+├── scripts\                    # Scripts de build nativo e ambiente
+├── docs\
+│   ├── ESTADO.md               # Memória viva do projeto, medições e regressões
+│   └── prototipe\              # Design system e protótipos de UI
+├── logs\                       # Logs de build, execução e CSVs de telemetria
+├── SR-Source\                  # Runtime upstream (local, ignorado pelo Git)
+├── MVP_Zero_Gravity_Android.md # Este plano (v3)
+└── README.md                   # Documentação pública do projeto
 ```
 
-Na primeira vez:
+## 4. Histórico de fases concluídas
 
-```bash
-git config --global core.longpaths true
-mkdir -p /c/dev/zg/{scripts,docs,logs} ~/bin
-printf '#!/bin/sh\nexec python "$@"\n' > ~/bin/python3 && chmod +x ~/bin/python3
+- **MVP (`T0`–`T8`) — concluído:** ambiente Windows, clone do `SR-Source` (`2255352`), build das ferramentas, geração dos 189 chunks, comparação `StaticRecomp` vs `JIT64`, e cross-compile ARM64 (`ok=189 falha=0`).
+- **Etapa 1 (PoC ARM64) — concluída:** libs do Dolphin compiladas para `arm64-v8a` e PoC `JITARM64` validado no aparelho (`23117RA68G`).
+- **Etapa 2 (Boot Android) — concluída:** APK `arm64-v8a` com Vulkan inicializando o jogo a ~60 FPS.
+- **Etapa 3 (Jogo completo) — concluída:** áudio Cubeb, controles virtuais/físicos, saves persistentes e ciclo de vida (`onPause`/`onResume`).
+- **Etapa 5 (Toque e acesso ao disco) — concluída:** HUD customizável com editor visual, perfis de entrada (padrão GameCube puro) e leitura direta SAF Zero-Cópia (`ContentBridge`).
+- **Releases `v0.1.0` → `v0.7.0` — concluídas:** UI *Electric Indigo & Carbon* bilíngue (`PT-BR`/`EN`), 3 slots visuais de Save State (`PixelCopy`) + Auto-Save, Fast-Forward `2x`, Reset, telemetria nativa + CSV, `Host_Error()` via JNI e blindagem de estabilidade.
 
-cat > /c/dev/zg/scripts/env.sh <<'EOF'
-export PATH="$(dirname "$(which cl)"):$HOME/bin:$PATH"
-export CC=cl CXX=cl
-export ZG=/c/dev/zg
-export GAME="$(cygpath -m "$LOCALAPPDATA")/sr-source/games/<GAME_ID>"
-set -o pipefail
-EOF
-```
+## 5. Roadmap atual (`v0.7.0` → `v1.0.0`)
 
-Em **todo** terminal novo:
+### Bloco C: Refatoração modular do `MainActivity.kt` (em andamento)
+- Extrair responsabilidades monolíticas do `MainActivity.kt` para módulos coesos em `com.zerogravity.android` (ex.: configurações/preferências, runtime/emulação, menus/diálogos de UI, entrada física/HUD), preservando 100% das assinaturas JNI (`native*` e callbacks chamados pelo C++).
+- **Pronto quando:** `MainActivity.kt` significativamente menor e mais legível, sem regressão de comportamento, com `gradle assembleDebug` (e `assembleRelease`) passando sem novos avisos.
 
-```bash
-source /c/dev/zg/scripts/env.sh
-```
+### Bloco D: Modernização Android 16+ e Otimização de Release
+- Migrar `onBackPressed` para `OnBackPressedDispatcher` / `OnBackInvokedCallback` e `startActivityForResult` para `ActivityResultContracts`.
+- Habilitar `R8/ProGuard` em `release` com regras `-keep` validadas para JNI (`MainActivity`, `ContentBridge` e qualquer classe acessada por `native_bridge.cpp`).
+- **Pronto quando:** APK Release assinado compila com R8 ativo, abre o jogo via SAF Zero-Cópia e passa na bateria de regressão (`R1`–`R6`).
 
-## 6. Tarefas do MVP
+### Etapa 4 (fechamento) e Etapa 6: Estabilidade e Validação Final (`v1.0.0`)
+- **Teste de longa duração:** 30 minutos seguidos em corrida sem queda grave ou leak de memória, idealmente em **2 aparelhos** (Mali + Snapdragon).
+- **Campanha completa:** validar pistas, modos e integridade de saves (Wii + GC GCI + Save States + backup `.zip`).
+- **Opcional:** investigar suporte a drivers Vulkan customizados (Adreno / Turnip) para Snapdragon.
 
-### T0. Conferir o ambiente
+## 6. Testes de regressão
 
-```bash
-which cl link cmake ninja python3 git
-python3 --version && cmake --version && ninja --version
-```
-
-**Pronto quando:** tudo responde e `link` aponta para o Visual Studio, não para `/usr/bin/link`.
-
-### T1. Clonar
-
-```bash
-cd $ZG
-git clone --recursive https://github.com/KnivesDevilish/SR-Source.git
-cd SR-Source
-git submodule update --init --recursive --force
-git switch -c android-mvp
-git rev-parse HEAD
-```
-
-**Pronto quando:** os submódulos existem e o commit está anotado no `ESTADO.md`. Se for diferente de `2255352`, releia o README e o `release.yml`.
-
-### T2. Compilar ferramentas e launcher
-
-```bash
-cd $ZG/SR-Source
-bash tools/build_tools.sh --chassis 2>&1 | tee $ZG/logs/T2.log
-```
-
-Compila o Dolphin, por isso é demorado.
-
-**Pronto quando:** existem `build/dolrecomp/dolrecomp.exe` e `build/chassis/SR-Source.exe`.
-
-### T3. Extrair o jogo e criar a referência
-
-```bash
-(cd build/chassis && ./SR-Source.exe)
-```
-
-**Manual:** em **Game Files**, extraia o disco. Depois jogue uma corrida com o núcleo JIT64.
-
-**Pronto quando:** `ls "$GAME"` mostra `sys/` e `files/`, e a corrida terminou. Anote pista, personagem e FPS.
-
-### T4. Gerar o código recompilado
-
-```bash
-ASSETS_DIR="$GAME" bash tools/dolrecomp/recompile.sh 2>&1 | tee $ZG/logs/T4.log
-```
-
-**Pronto quando:** existem `src/recompiled/<GAME_ID>/chunks/*.c` e `recomp.stamp`. Procure no log por `suspicious` e `unknown`.
-
-### T5. Compilar o módulo e validar
-
-```bash
-cmake --preset quick -DSRZGS_GAME_ROOT="$GAME"
-cmake --build --preset quick 2>&1 | tee $ZG/logs/T5.log
-cmake --build --preset quick --target srzgs_preflight
-```
-
-O preflight só faz sentido **depois** do build: ele exige o código gerado, o módulo e o runner.
-
-**Pronto quando:** o build termina e o preflight mostra `ready`.
-
-### T6. Rodar em StaticRecomp
-
-```bash
-MODERNGEKKO_STATICRECOMP=1 cmake --build --preset quick --target srzgs_run 2>&1 | tee $ZG/logs/T6.log
-```
-
-**Pronto quando:** o log mostra o núcleo `staticrecomp` na linha `cpu core:` e uma corrida termina.
-
-Se o jogo não abrir, isole o problema rodando sem o módulo:
-
-```bash
-cmake --build --preset quick --target srzgs_run_baseline
-```
-
-Se a referência funciona e T6 não, o problema está no módulo ou na recompilação.
-
-### T7. Medir desempenho
-
-```bash
-cmake --preset release -DSRZGS_GAME_ROOT="$GAME"
-cmake --build --preset release
-MODERNGEKKO_STATICRECOMP=1 cmake --build --preset release --target srzgs_run
-MODERNGEKKO_STATICRECOMP=0 cmake --build --preset release --target srzgs_run
-```
-
-Mesma pista, personagem e resolução. Faça 3 corridas por modo e anote FPS médio e mínimo.
-
-**Pronto quando:** a tabela do `ESTADO.md` está preenchida para os dois modos.
-
-### T8. Compilar o código gerado para ARM64
-
-```bash
-NDK="$(cygpath -m "$LOCALAPPDATA")/Android/Sdk/ndk/<versao>"   # veja com ls
-CLANG="$NDK/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe"
-mkdir -p build/arm64-check
-ok=0; falha=0
-for f in src/recompiled/<GAME_ID>/chunks/*.c; do
-  if "$CLANG" --target=aarch64-linux-android30 -O1 -c -I src/recompiled/<GAME_ID> \
-       "$f" -o "build/arm64-check/$(basename "${f%.c}").o" 2>>$ZG/logs/T8.log
-  then ok=$((ok+1)); else falha=$((falha+1)); fi
-done
-echo "ok=$ok falha=$falha"
-```
-
-Se faltar header, ache com `find external -name <arquivo>.h` e acrescente `-I`. Confira também as flags usadas em `build/game-quick/build.ninja`.
-
-**Pronto quando:** `falha=0`, ou cada tipo de erro está documentado. Compilar não prova que o jogo roda.
-
-## 7. Ponto de decisão
-
-| Resultado | Próximo passo |
-|---|---|
-| T2 a T6 falham | corrigir o build no PC ou abrir issue no upstream |
-| StaticRecomp jogável e T8 sem falhas | Etapa 1, comparando as duas opções |
-| StaticRecomp lento | priorizar o JIT ARM64 |
-| T8 com falhas | corrigir a geração no DolRecomp ou priorizar o JIT ARM64 |
-
-"Jogável" para este projeto: 30 FPS estáveis ou mais no PC com folga. É uma meta proposta, ajustável. Um PC rápido não garante o mesmo no celular.
-
-## 8. Etapas depois do MVP
-
-### Etapa 1: prova de conceito em ARM64
-- **A. JitArm64:** tentar compilar o ModernGekko para Android usando o suporte do Dolphin. Ler o `CMakeLists.txt` do runtime e `vendor/dolphin/Source/Android/`.
-- **B. StaticRecomp:** adaptar o módulo e medir os gargalos (`tools/profile.sh`).
-- **Teste:** um binário inicializa o runtime no aparelho e registra o erro ou o primeiro quadro.
-- **Pronto quando:** há uma opção escolhida, com os números que a justificam.
-
-### Etapa 2: boot no Android
-- App em `android/`, somente `arm64-v8a`, superfície Vulkan, logs no `logcat`.
-- Teste:
-  ```bash
-  adb install -r app-debug.apk
-  adb logcat -c && adb logcat > $ZG/logs/android.log
-  ```
-- **Pronto quando:** o app chega ao menu do jogo.
-
-### Etapa 3: jogo completo
-- Áudio, controle físico, saves, acesso a arquivos, pausa e retorno.
-- **Pronto quando:** uma corrida termina com som e o save sobrevive ao fechamento.
-
-### Etapa 4: desempenho
-- Começar em resolução 1x. Meta: 30 FPS estáveis, depois 60.
-- **Pronto quando:** 30 minutos seguidos sem queda grave em 2 aparelhos, com FPS, temperatura e memória anotados.
-
-### Etapa 5: toque e instalador
-- Botões virtuais e instalador que usa o disco do próprio usuário.
-- **Pronto quando:** outra pessoa instala em um PC limpo seguindo só a documentação.
-
-### Etapa 6: conclusão
-- Todas as pistas, campanhas e modos.
-- **Pronto quando:** campanha completa sem travamentos, save íntegro e instalação reproduzível.
-
-## 9. Testes de regressão
-
-Repita após cada mudança relevante:
+Repetir antes de cada release e registrar o resultado em [docs/ESTADO.md](docs/ESTADO.md):
 
 | ID | Teste | Esperado |
 |---|---|---|
-| R1 | Abrir até o menu | sem erro |
-| R2 | Uma corrida na mesma pista | termina |
-| R3 | Gravity Control e Gravity Dive | respondem |
+| R1 | Abrir até o menu (via SAF Zero-Cópia) | sem erro |
+| R2 | Uma corrida na mesma pista | termina estável |
+| R3 | Gravity Control e Gravity Dive | respondem corretamente |
 | R4 | Música, efeitos e vozes | sem falhas audíveis |
-| R5 | Salvar, fechar e reabrir | progresso mantido |
+| R5 | Salvar (in-game + Save State), fechar e reabrir | progresso mantido |
 | R6 | FPS comparado ao último registro | queda menor que 10% |
 
-## 10. Modelo de `docs/ESTADO.md`
-
-```markdown
-# Estado do projeto
-- Atualizado em:
-- Commit do SR-Source:
-- Máquina (CPU, GPU, RAM):
-- Celular (modelo, chip, Android):
-- Tarefa atual:
-- Bloqueio atual:
-- Próximo passo:
-
-## Tarefas
-| ID | Status | Log | Observações |
-
-## Desempenho
-| Data | Preset | Modo | Pista | FPS médio | FPS mínimo |
-
-## Decisões
-- data: decisão e motivo
-```
-
-## 11. Problemas prováveis
-
-| Sintoma | Verificar |
-|---|---|
-| `LNK` estranho ou `link: extra operand` | `link` do Git na frente do MSVC: recarregar `env.sh` |
-| `python3 is needed` | o atalho em `~/bin` e o `PATH` |
-| Caminho longo demais | `core.longpaths` e a pasta `C:\dev\zg` |
-| `main.dol differs` | rodar T4 e T5 de novo |
-| Módulo rejeitado | recompilar ferramentas e módulo na mesma revisão |
-| Tela preta | testar `srzgs_run_baseline` e trocar Vulkan/OpenGL |
-
-## 12. Legal e colaboração
+## 7. Legal e colaboração
 
 - Use apenas sua própria cópia do jogo.
 - Não publique arquivos do jogo, código gerado, módulos nem APKs que os contenham.
-- Código derivado do SR-Source segue a GPL-3.0. Verifique a compatibilidade antes de trazer código de outro projeto.
-- Fale com o autor do SR-Source antes da Etapa 2, para evitar trabalho duplicado.
+- Código derivado do Dolphin / SR-Source segue a **GPL-3.0**.
 
-## 13. Prompt inicial sugerido para o agente
+## 8. Prompt inicial sugerido para o agente
 
-```
-Leia MVP_Zero_Gravity_Android_v2.md e docs/ESTADO.md (se existir).
+```text
+Leia MVP_Zero_Gravity_Android.md e docs/ESTADO.md.
 Siga as regras da seção 0.1. Execute a próxima tarefa pendente,
 mostre os comandos e o resultado, atualize o ESTADO.md e pare.
 ```

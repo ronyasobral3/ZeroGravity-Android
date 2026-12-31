@@ -12,8 +12,8 @@ Launcher / frontend experimental dedicado para **Android ARM64** (`arm64-v8a`, A
 
 Baixe o APK mais recente na página de Releases:
 
-- **Pre-release atual:** [`v0.7.0`](https://github.com/ronyasobral3/ZeroGravity-Android/releases/tag/v0.7.0) (`ZeroGravity-Android-v0.7.0-arm64-v8a.apk`)
-- **SHA-256:** `7087C7FE6AE37D84CDE8108D2DC5A670D1CEC9D6E02707AFA1D7654FD159DB19`
+- **Pre-release atual:** [`v0.8.0`](https://github.com/ronyasobral3/ZeroGravity-Android/releases/tag/v0.8.0) (`ZeroGravity-Android-v0.8.0-arm64-v8a.apk`, `8,45 MB` otimizado com R8)
+- **SHA-256:** `1B4EBBCA2FD783480360648CB514EDD03F1676A84354D2A5EB433E5E3D268A2A`
 
 ## Status atual
 
@@ -30,6 +30,7 @@ Baixe o APK mais recente na página de Releases:
   - **Menu rápido in-game** (engrenagem no canto superior direito ou botão Voltar): pausar/continuar, **Salvar / Carregar Estado em 3 slots horizontais com prévia visual (`PixelCopy`), confirmação ao sobrescrever e slot `Auto-Save`**, **Avanço rápido (`2x`)**, **Reiniciar jogo**, mostrar/ocultar controles, editar botões e voltar ao launcher ou às configurações
   - **Tratamento de erros e estabilidade:** encaminhamento de erros nativos (`Host_Error`) para banner na interface e encerramento não bloqueante no `onDestroy()`
   - **Backup e restauração de saves (`.zip`)** direto pela tela inicial (`Exportar` / `Importar`), incluindo **Memory Card GameCube (`GCI Folder` no Slot A)**, saves Wii e Save States
+  - **Vibração do jogo (Rumble) no celular e no controle físico:** motor de rumble do GameCube/Wiimote conectado ao vibrador do Android (`VibratorManager` + `VibrationAttributes.USAGE_MEDIA`) e ao vibrador de controles Bluetooth/USB no Android 12+ (com fallback automático para o celular), incluindo **barra de intensidade (`20%`–`100%`)** e botão **Testar vibração** em **Configurações → Controles**
   - **Customização de controles:** editor visual com **grade de alinhamento (`24dp`), snap-to-grid (`⊞`), guia `Área útil (16:9)`** e ajuste individual de escala (`60%`–`160%`), **botões extras opcionais no HUD (`Z`, `D-Pad dedicado` e `C-Stick`)**, **vibração tátil**, **zona morta (Deadzone `5%–30%`)**, leitura de gatilhos `AXIS_BRAKE`/`AXIS_GAS` e **remapeamento de controles físicos** (Bluetooth/USB) em grade 3×4 com ocultação automática dos controles virtuais ao usar o gamepad
   - Áudio nativo **Cubeb** (`AUDIO_LATENCY=60`, `AUDIO_BUFFER_SIZE=160`)
   - Controles na tela com **analógico virtual circular** (espelhado para o D-Pad nos menus) e botões `A/B/X/Y`, `START`, `L (GC)`, `R (GD)`
